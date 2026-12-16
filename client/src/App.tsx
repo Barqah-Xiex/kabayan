@@ -526,7 +526,12 @@ function CommandCard({ cmd }: { cmd: CommandEvent }) {
 
 // ---------- Chat ----------
 interface ToolEvent { name: string; args?: any; status: 'running' | 'done' | 'error'; error?: string; result?: string }
-interface LiveMsg extends ChatMessage { streaming?: boolean; tools?: ToolEvent[]; files?: FileEditEvent[]; commands?: CommandEvent[]; needsContinue?: boolean; _cid?: string }
+type LiveSeg =
+  | { kind: 'text'; text: string }
+  | { kind: 'tool'; t: ToolEvent }
+  | { kind: 'command'; c: CommandEvent }
+  | { kind: 'file'; f: FileEditEvent }
+interface LiveMsg extends ChatMessage { streaming?: boolean; tools?: ToolEvent[]; files?: FileEditEvent[]; commands?: CommandEvent[]; needsContinue?: boolean; stopped?: boolean; segments?: LiveSeg[]; _cid?: string }
 
 // Short human-readable detail for a tool call's args (like Copilot's activity line)
 function toolDetail(t: ToolEvent): string {
@@ -586,21 +591,37 @@ function MessageBubble({ m, onContinue }: { m: LiveMsg; onContinue?: () => void 
     <div className={`flex ${isUser ? 'justify-end' : 'justify-start'} mb-4`}>
       <div className={`max-w-[85%] md:max-w-[75%] rounded-2xl px-4 py-3
         ${isUser ? 'bg-secondary text-secondary-content' : 'bg-base-100 border border-base-300'}`}>
-        {m.tools && m.tools.length > 0 && (
-          <div className="flex flex-wrap gap-1 mb-2">
-            {m.tools.map((t, i) => <ToolChip key={i} t={t} />)}
+        {m.segments?.length ? (
+          <div className="flex flex-col gap-1.5">
+            {m.segments.map((s, i) => {
+              if (s.kind === 'text') return <div key={i}><Markdown text={s.text} /></div>
+              if (s.kind === 'tool') return <div key={i} className="flex flex-wrap gap-1"><ToolChip t={s.t} /></div>
+              if (s.kind === 'command') return <CommandCard key={i} cmd={s.c} />
+              return <DiffView key={i} file={s.f} />
+            })}
           </div>
+        ) : (
+          <>
+            {m.tools && m.tools.length > 0 && (
+              <div className="flex flex-wrap gap-1 mb-2">
+                {m.tools.map((t, i) => <ToolChip key={i} t={t} />)}
+              </div>
+            )}
+            {m.commands && m.commands.map((c, i) => <CommandCard key={`c${i}`} cmd={c} />)}
+            {m.files && m.files.length > 0 && (
+              <div className="mb-2">{m.files.map((f, i) => <DiffView key={i} file={f} />)}</div>
+            )}
+            {isUser ? <div className="whitespace-pre-wrap text-sm">{m.content}</div> : <Markdown text={m.content || (m.streaming ? '…' : '')} />}
+          </>
         )}
-        {m.commands && m.commands.map((c, i) => <CommandCard key={`c${i}`} cmd={c} />)}
-        {m.files && m.files.length > 0 && (
-          <div className="mb-2">{m.files.map((f, i) => <DiffView key={i} file={f} />)}</div>
-        )}
-        {isUser ? <div className="whitespace-pre-wrap text-sm">{m.content}</div> : <Markdown text={m.content || (m.streaming ? '…' : '')} />}
         {m.needsContinue && !m.streaming && (
           <div className="mt-3 rounded-xl border border-base-300 bg-base-200/60 p-3 text-sm">
             <div className="opacity-80">The model ended its turn without a response. Send a message to continue.</div>
             <button type="button" className="kx-btn kx-btn-dark kx-btn-sm mt-2" onClick={() => onContinue?.()}>Continue</button>
           </div>
+        )}
+        {m.stopped && !m.streaming && (
+          <div className="mt-2 text-[11px] opacity-50">■ Stopped</div>
         )}
         {m.streaming && runningTool && (
           <div className="mt-2 flex items-center gap-1.5 text-[11px] opacity-60">
@@ -637,7 +658,19 @@ function DebugPanel({ open, entries, onClose, onClear }: {
   open: boolean; entries: DebugEntry[]; onClose: () => void; onClear: () => void
 }) {
   const endRef = useRef<HTMLDivElement>(null)
+  const [copied, setCopied] = useState(false)
   useEffect(() => { if (open) endRef.current?.scrollIntoView({ behavior: 'smooth' }) }, [entries, open])
+  const copyAll = async () => {
+    const text = entries.map(e =>
+      `[${e.ts}] ${e.kind.toUpperCase()} ${e.text}` +
+      (e.data !== undefined ? `\n  ${typeof e.data === 'string' ? e.data : JSON.stringify(e.data)}` : '')
+    ).join('\n')
+    try {
+      await navigator.clipboard.writeText(text)
+      setCopied(true)
+      setTimeout(() => setCopied(false), 1500)
+    } catch {}
+  }
   if (!open) return null
   return (
     <div className="fixed inset-y-0 right-0 z-50 w-full sm:w-[26rem] bg-base-100 border-l border-base-300 flex flex-col shadow-2xl">
@@ -645,6 +678,7 @@ function DebugPanel({ open, entries, onClose, onClear }: {
         <span className="font-bold text-sm tracking-wide text-secondary">DEBUG CONSOLE</span>
         <span className="text-[11px] opacity-50">{entries.length} events</span>
         <div className="flex-1" />
+        <button className="kx-btn kx-btn-ghost kx-btn-sm" onClick={copyAll}>{copied ? 'Tersalin!' : 'Copy all'}</button>
         <button className="kx-btn kx-btn-ghost kx-btn-sm" onClick={onClear}>Clear</button>
         <button className="kx-btn kx-btn-ghost kx-btn-sm" onClick={onClose}>✕</button>
       </div>
@@ -1747,6 +1781,12 @@ export default function App() {
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const activeIdRef = useRef<string | null>(null)
   activeIdRef.current = activeId
+  const [queue, setQueue] = useState<string[]>([])
+  const [queueEdit, setQueueEdit] = useState<number | null>(null)
+  const [queueEditText, setQueueEditText] = useState('')
+  const queueRef = useRef<string[]>([])
+  const sendingRef = useRef(false)
+  const abortRef = useRef<AbortController | null>(null)
 
   const refreshConversations = useCallback(async () => {
     try { setConversations((await api.listConversations()).conversations) } catch {}
@@ -1795,6 +1835,7 @@ export default function App() {
 
   const loadConversation = async (id: string) => {
     setActiveId(id); setSidebarOpen(false); setModelChoice('')
+    queueRef.current = []; setQueue([]); setQueueEdit(null)
     try {
       const { messages: msgs } = await api.listMessages(id)
       setMessages(msgs.filter(m => m.role !== 'tool').map(m => ({ ...m })))
@@ -1805,6 +1846,7 @@ export default function App() {
 
   const newChat = () => {
     setActiveId(null); setMessages([]); setSidebarOpen(false); setModelChoice(''); setThinkOn(false)
+    queueRef.current = []; setQueue([]); setQueueEdit(null)
   }
 
   const deleteConversation = async (id: string) => {
@@ -1835,9 +1877,19 @@ export default function App() {
 
   const send = async (textOverride?: string) => {
     const text = (textOverride ?? input).trim()
-    if (!text || sending) return
+    if (!text) return
+    if (sendingRef.current) {
+      if (textOverride === undefined) {
+        setInput('')
+        queueRef.current = [...queueRef.current, text]
+        setQueue(queueRef.current)
+      }
+      return
+    }
     if (textOverride === undefined) setInput('')
+    sendingRef.current = true
     setSending(true)
+    abortRef.current = new AbortController()
 
     const liveId = `live_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
     const live: LiveMsg = { role: 'assistant', content: '', streaming: true, tools: [], _cid: liveId }
@@ -1855,7 +1907,16 @@ export default function App() {
     try {
       await streamChat(text, activeIdRef.current, {
         onMeta: (cid) => { setActiveId(cid); dbg('meta', `conversationId=${cid}`) },
-        onDelta: (t) => { updateLive(m => ({ ...m, content: m.content + t })); dbg('delta', t) },
+        onDelta: (t) => {
+          updateLive(m => {
+            const segs = [...(m.segments || [])]
+            const last = segs[segs.length - 1]
+            if (last?.kind === 'text') segs[segs.length - 1] = { kind: 'text', text: last.text + t }
+            else segs.push({ kind: 'text', text: t })
+            return { ...m, content: m.content + t, segments: segs }
+          })
+          dbg('delta', t)
+        },
         onTool: (e) => {
           updateLive(m => {
             const tools = [...(m.tools || [])]
@@ -1863,12 +1924,18 @@ export default function App() {
             if (e.status === 'running') tools.push({ name: e.name, args: e.args, status: 'running' })
             else if (idx >= 0) tools[idx] = { ...tools[idx], name: e.name, args: tools[idx]?.args ?? e.args, status: e.status as any, error: e.error, result: (e as any).result }
             else tools.push({ name: e.name, args: e.args, status: e.status as any, error: e.error, result: (e as any).result })
-            return { ...m, tools }
+            const toolObj = e.status === 'running' ? tools[tools.length - 1] : (idx >= 0 ? tools[idx] : tools[tools.length - 1])
+            const segs = [...(m.segments || [])]
+            const si = segs.findIndex(s => s.kind === 'tool' && s.t.name === e.name && s.t.status === 'running')
+            const seg = { kind: 'tool' as const, t: toolObj }
+            if (si >= 0) segs[si] = seg
+            else segs.push(seg)
+            return { ...m, tools, segments: segs }
           })
           dbg('tool', `${e.name} ${e.status}${e.error ? ` - ${e.error}` : ''}`, e.args)
         },
         onFile: (f) => {
-          updateLive(m => ({ ...m, files: [...(m.files || []), f] }))
+          updateLive(m => ({ ...m, files: [...(m.files || []), f], segments: [...(m.segments || []), { kind: 'file' as const, f }] }))
           dbg('file', `${f.action} ${f.path}${f.diff ? ` (+${f.diff.added}/-${f.diff.removed})` : f.lines ? ` (${f.lines} lines)` : ''}`, f.diff ?? f)
         },
         onCommand: (c) => {
@@ -1877,7 +1944,12 @@ export default function App() {
             const idx = cmds.findIndex(x => x.command === c.command && x.status === 'running')
             if (idx >= 0) cmds[idx] = c
             else cmds.push(c)
-            return { ...m, commands: cmds }
+            const segs = [...(m.segments || [])]
+            const si = segs.findIndex(s => s.kind === 'command' && s.c.command === c.command && s.c.status === 'running')
+            const seg = { kind: 'command' as const, c }
+            if (si >= 0) segs[si] = seg
+            else segs.push(seg)
+            return { ...m, commands: cmds, segments: segs }
           })
           dbg('command', c.status === 'running' ? `$ ${c.command}` : `$ ${c.command} → exit ${c.exitCode ?? '-'} (${((c.durationMs ?? 0) / 1000).toFixed(1)}s)`, c.output)
         },
@@ -1889,14 +1961,51 @@ export default function App() {
           })
           dbg('error', msg)
         },
-      }, effectiveModel)
+      }, effectiveModel, abortRef.current?.signal)
     } catch (err: any) {
-      updateLive(m => ({ ...m, streaming: false, content: m.content || `⚠ ${err.message}` }))
-      dbg('error', err.message)
+      const aborted = err?.name === 'AbortError'
+      updateLive(m => ({ ...m, streaming: false, stopped: aborted || undefined, content: m.content || (aborted ? '' : `⚠ ${err.message}`) }))
+      if (!aborted) dbg('error', err.message)
     } finally {
+      sendingRef.current = false
       setSending(false)
+      abortRef.current = null
       refreshConversations()
+      const next = queueRef.current[0]
+      if (next !== undefined) {
+        queueRef.current = queueRef.current.slice(1)
+        setQueue(queueRef.current)
+        void send(next)
+      }
     }
+  }
+
+  const stop = () => { abortRef.current?.abort() }
+
+  const removeQueue = (i: number) => {
+    queueRef.current = queueRef.current.filter((_, j) => j !== i)
+    setQueue(queueRef.current)
+    setQueueEdit(cur => (cur === i ? null : cur !== null && cur > i ? cur - 1 : cur))
+  }
+
+  const clearQueue = () => {
+    queueRef.current = []
+    setQueue([])
+    setQueueEdit(null)
+  }
+
+  const sendQueuedNow = (i: number) => {
+    const t = queueRef.current[i]
+    if (t === undefined || sendingRef.current) return
+    removeQueue(i)
+    void send(t)
+  }
+
+  const saveQueueEdit = () => {
+    if (queueEdit === null) return
+    const t = queueEditText.trim()
+    if (t) { queueRef.current[queueEdit] = t; setQueue(queueRef.current) }
+    setQueueEdit(null)
   }
 
   const runTermCommand = (cmd: string) => {
@@ -1990,6 +2099,36 @@ export default function App() {
 
         <div className="border-t border-base-300 bg-base-100 p-3">
           <div className="max-w-3xl mx-auto">
+            {queue.length > 0 && (
+              <div className="mb-2 rounded-xl border border-base-300 bg-base-200/60 p-2">
+                <div className="flex items-center gap-2 px-1 pb-1">
+                  <span className="text-[11px] font-semibold opacity-60">PROMPT QUEUE · {queue.length}</span>
+                  <div className="flex-1" />
+                  <button type="button" className="kx-btn kx-btn-ghost kx-btn-xs" onClick={clearQueue}>Batalkan semua</button>
+                </div>
+                {queue.map((q, i) => queueEdit === i ? (
+                  <div key={i} className="flex gap-1 mb-1">
+                    <input
+                      className="kx-field !py-1 text-xs flex-1"
+                      value={queueEditText}
+                      autoFocus
+                      onChange={e => setQueueEditText(e.target.value)}
+                      onKeyDown={e => {
+                        if (e.key === 'Enter') { e.preventDefault(); saveQueueEdit() }
+                        if (e.key === 'Escape') setQueueEdit(null)
+                      }} />
+                    <button type="button" className="kx-btn kx-btn-dark kx-btn-xs" onClick={saveQueueEdit}>Simpan</button>
+                  </div>
+                ) : (
+                  <div key={i} className="group flex items-center gap-1 rounded-lg px-2 py-1 text-xs hover:bg-base-300/60">
+                    <span className="flex-1 truncate opacity-80">{q}</span>
+                    <button type="button" className="kx-btn kx-btn-ghost kx-btn-xs opacity-0 group-hover:opacity-100" title="Kirim sekarang" disabled={sending} onClick={() => sendQueuedNow(i)}>↑</button>
+                    <button type="button" className="kx-btn kx-btn-ghost kx-btn-xs opacity-0 group-hover:opacity-100" title="Edit prompt" onClick={() => { setQueueEdit(i); setQueueEditText(q) }}>✎</button>
+                    <button type="button" className="kx-btn kx-btn-ghost kx-btn-xs opacity-0 group-hover:opacity-100" title="Hapus dari queue" onClick={() => removeQueue(i)}>✕</button>
+                  </div>
+                ))}
+              </div>
+            )}
             <div className="flex gap-2 items-center">
             <textarea
               ref={inputRef}
@@ -2008,9 +2147,12 @@ export default function App() {
                 if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send() }
               }}
             />
-            <button className="kx-btn kx-btn-primary" onClick={() => send()} disabled={sending || !input.trim()}>
-              {sending ? '…' : 'Send'}
+            <button className="kx-btn kx-btn-primary" onClick={() => send()} disabled={!input.trim()}>
+              {sending ? 'Queue' : 'Send'}
             </button>
+            {sending && (
+              <button className="kx-btn kx-btn-error" onClick={stop} title="Stop agent">■ Stop</button>
+            )}
             </div>
             <div className="flex items-center gap-2 mt-2">
               {baseModels.length > 0 ? (

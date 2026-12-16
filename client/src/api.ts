@@ -112,7 +112,7 @@ export interface ChatEvents {
 }
 
 // POST /api/chat with SSE streaming
-export async function streamChat(message: string, conversationId: string | null, ev: ChatEvents, model?: string): Promise<void> {
+export async function streamChat(message: string, conversationId: string | null, ev: ChatEvents, model?: string, signal?: AbortSignal): Promise<void> {
   const res = await fetch('/api/chat', {
     method: 'POST',
     headers: {
@@ -120,6 +120,7 @@ export async function streamChat(message: string, conversationId: string | null,
       ...(getToken() ? { Authorization: `Bearer ${getToken()}` } : {}),
     },
     body: JSON.stringify({ message, conversationId, ...(model ? { model } : {}) }),
+    signal,
   });
   if (!res.ok || !res.body) {
     const d = await res.json().catch(() => ({}));
