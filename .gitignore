@@ -8,6 +8,7 @@ storage/
 workspaces/
 .bash_history
 autocommit
+.build-stamp
 
 # android build artifacts + generated bundled assets (rebuilt by build/android/scripts/package.sh)
 build/android/.gradle/

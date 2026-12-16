@@ -66,3 +66,7 @@ case "$WHAT" in
 esac
 
 echo "==> done"
+
+# stamp the last successful FULL build so autocommit can skip a redundant
+# rebuild when ./build.sh was already run manually
+if [ "$WHAT" = "all" ]; then date +%s > .build-stamp; fi
