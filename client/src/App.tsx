@@ -383,6 +383,12 @@ function Sidebar(props: {
                 <MenuIcon><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/></MenuIcon>Check update
               </button>
             )}
+            {(window as any).KabayanAndroid?.checkUpdate && (
+              <button className="kx-btn kx-btn-ghost kx-btn-sm !justify-start"
+                onClick={() => (window as any).KabayanAndroid.checkUpdate()}>
+                <MenuIcon><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/></MenuIcon>Check update
+              </button>
+            )}
           </div>
 
         </div>

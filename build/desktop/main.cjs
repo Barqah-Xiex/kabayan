@@ -1,7 +1,7 @@
 // KABAYAN desktop - Electron shell.
 // The agent server runs as a child process using Electron's own Node
 // runtime (ELECTRON_RUN_AS_NODE), so no separate Node.js install is needed.
-const { app, BrowserWindow, dialog, ipcMain } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, clipboard } = require('electron');
 const { spawn, execFile } = require('node:child_process');
 const path = require('node:path');
 const fs = require('node:fs');
@@ -126,11 +126,17 @@ async function checkForUpdates(manual = false) {
       emit({ stage: 'download', received: 0, total: 0, percent: -1 });
       await downloadFile(info.deb, debDest, progressSender());
       emit({ stage: 'install' });
-      const ok = await new Promise((resolve) => {
-        const child = spawn('pkexec', ['sh', '-c', `dpkg -i '${debDest}' && apt-get install -f -y`], { stdio: 'ignore' });
-        child.on('error', () => resolve(false)); // pkexec missing -> manual fallback
+      const installCmd = `dpkg -i '${debDest}' && apt-get install -f -y`;
+      const runInstall = (cmd, args) => new Promise((resolve) => {
+        const child = spawn(cmd, args, { stdio: 'ignore' });
+        child.on('error', () => resolve(false));
         child.on('exit', (code) => resolve(code === 0));
       });
+      // root installs directly; otherwise pkexec GUI auth, then passwordless sudo
+      let ok = false;
+      if (process.getuid?.() === 0) ok = await runInstall('sh', ['-c', installCmd]);
+      if (!ok) ok = await runInstall('pkexec', ['sh', '-c', installCmd]);
+      if (!ok) ok = await runInstall('sudo', ['-n', 'sh', '-c', installCmd]);
       if (ok) {
         const r = await dialog.showMessageBox({
           type: 'info', title: 'KABAYAN Update',
@@ -140,11 +146,13 @@ async function checkForUpdates(manual = false) {
         });
         if (r.response === 0) { app.relaunch(); app.quit(); }
       } else {
-        await dialog.showMessageBox({
+        const r = await dialog.showMessageBox({
           type: 'warning', title: 'KABAYAN Update',
           message: `Update ${info.version} sudah didownload.`,
           detail: `Install manual: sudo dpkg -i ${debDest}`,
+          buttons: ['Salin Perintah', 'Nanti'], defaultId: 0, cancelId: 1,
         });
+        if (r.response === 0) clipboard.writeText(`sudo dpkg -i ${debDest}`);
       }
       emit({ stage: 'done' });
       return 'done';

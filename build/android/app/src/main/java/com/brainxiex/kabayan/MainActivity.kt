@@ -237,7 +237,7 @@ class MainActivity : Activity() {
 
     private var updateCheckStarted = false
 
-    private fun checkForUpdate(manual: Boolean = false) {
+    fun checkForUpdate(manual: Boolean = false) {
         if (updateCheckStarted) return
         updateCheckStarted = true
         Thread {

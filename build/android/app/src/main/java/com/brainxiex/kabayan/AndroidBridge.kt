@@ -29,6 +29,13 @@ class AndroidBridge(private val activity: Activity) {
     }
 
     @JavascriptInterface
+    fun checkUpdate() {
+        activity.runOnUiThread {
+            (activity as? MainActivity)?.checkForUpdate(true)
+        }
+    }
+
+    @JavascriptInterface
     fun openPath(path: String) {
         activity.runOnUiThread {
             try {
