@@ -19,7 +19,7 @@ android {
         applicationId = "com.brainxiex.kabayan"
         minSdk = 26
         targetSdk = 35
-        versionCode = 56
+        versionCode = 58
         versionName = "1.0.5"
     }
 
