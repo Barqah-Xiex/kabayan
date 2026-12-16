@@ -15,8 +15,7 @@
 npm run dev          # node server/index.js  (port 8787)
 npm run build        # builds client/ (Vite) → client/dist, served by the server
 npm run client:dev   # vite dev server for frontend work
-./autocommit         # repo's own commit helper
-./build.sh && ./autocommit   # RELEASE: bump version + full build (client+apk+desktop), then commit/push/publish
+./autocommit         # repo's own commit helper - RELEASE: auto full-build (client+apk+desktop) bila app files berubah, lalu commit/push/publish artifacts
 ```
 
 - There is **no test suite**. Verify with `node --check <file>` and manual runs.
