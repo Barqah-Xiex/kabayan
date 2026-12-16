@@ -11,6 +11,29 @@ import { config } from '../config.js';
 const MAX_ITERATIONS = Number(process.env.KABAYAN_MAX_ITERATIONS) || 50;
 const RUN_TIMEOUT_MS = Number(process.env.KABAYAN_RUN_TIMEOUT_MS) || 10 * 60 * 1000;
 const MAX_HISTORY = 60;
+const MAX_EMPTY_RETRIES = 2;
+
+// After an empty provider response, older turns are compressed into a
+// temporary-memory note and only the recent tail is resent - avoids
+// replaying the same oversized context that likely caused the stall.
+function trimForRetry(messages, keepTail = 8) {
+  let headEnd = 0;
+  while (headEnd < messages.length && messages[headEnd].role === 'system') headEnd++;
+  const head = messages.slice(0, headEnd);
+  const rest = messages.slice(headEnd);
+  if (rest.length <= keepTail + 1) return messages;
+  let tailStart = rest.length - keepTail;
+  // Don't orphan a tool result from its assistant tool_call message.
+  if (rest[tailStart]?.role === 'user' && /^Tool result/.test(String(rest[tailStart].content))) tailStart--;
+  if (tailStart < 1) return messages;
+  const dropped = rest.slice(0, tailStart);
+  const memory = dropped.map(m => `${m.role}: ${String(m.content).slice(0, 400)}`).join('\n').slice(0, 6000);
+  return [
+    ...head,
+    { role: 'system', content: `Temporary memory - earlier turns trimmed after an empty response:\n${memory}` },
+    ...rest.slice(tailStart),
+  ];
+}
 
 const TOOL_PROTOCOL = `
 You have access to tools. To call a tool, output EXACTLY one fenced block:
@@ -124,6 +147,7 @@ export async function runAgent({ userId, conversationId, userText, model, signal
       : MAX_ITERATIONS;
 
     let iterations = 0;
+    let emptyRetries = 0;
     let finalText = '';
     let totalUsage = null;
     let apiQuota = null;
@@ -156,7 +180,14 @@ export async function runAgent({ userId, conversationId, userText, model, signal
       }
       const tail = mask.flush();
       if (tail) emit({ type: 'delta', text: tail });
-      if (!content.trim()) throw new Error('Empty response from provider');
+      if (!content.trim()) {
+        emptyRetries++;
+        if (emptyRetries > MAX_EMPTY_RETRIES || signal?.aborted) throw new Error('Empty response from provider');
+        emit({ type: 'delta', text: '\n\n↻ _Empty response - retrying with trimmed context…_\n\n' });
+        messages.splice(0, messages.length, ...trimForRetry(messages));
+        messages.push({ role: 'user', content: 'Your previous reply was empty. Continue directly with the answer - do not repeat earlier steps.' });
+        continue;
+      }
       if (usage) totalUsage = usage;
       if (quota) apiQuota = quota;
 
