@@ -98,7 +98,8 @@ KABAYAN does **NOT** use the OpenAI `tools`/`tool_calls` payload field. The agen
 ## 8. Git / Release Notes
 
 - Repo: `github.com/Barqah-Xiex/kabayan` (main).
-- **JANGAN `git commit` / `git push` manual.** Semua commit harus lewat `./autocommit <pesan>` — script itu yang handle stage, commit, push, dan rebuild/publish APK bila perlu. AI agent dilarang membuat commit dengan `git commit` langsung.
+- **AI agent DILARANG menjalankan perintah `git` apapun secara langsung** — termasuk `git init`, `git remote`, `git add`, `git commit`, `git push`, `git reset`, `git checkout`, `rm -rf .git`, dan sejenisnya. Semua operasi git (init, remote, commit, push, rewrite history) dilakukan user secara manual.
+- Satu-satunya pengecualian: menjalankan `./autocommit <pesan>` **hanya jika user memintanya secara eksplisit** — script itu yang handle stage, commit, push, dan rebuild/publish APK bila perlu. Agent dilarang commit dengan `git commit` langsung.
 - Release artifacts (APK, installers) have **hardcoded versioned URLs** in `client/kabayan/install-app.*` on the panel side and in build scripts — bump versions in ALL places when releasing.
 - `KABAYAN.apk`, `build/` outputs, `dist/`, `storage/`, `workspaces/`, `.env` must not be committed with secrets or user data.
 
