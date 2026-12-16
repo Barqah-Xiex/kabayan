@@ -107,6 +107,15 @@ export function parseToolCall(text) {
       if (inferred) call = { name: inferred, args: call };
     }
     if (!call.name || !toolNames().includes(call.name)) return null;
+    // Models sometimes emit params flat next to "name" instead of inside
+    // "args" (e.g. {"name":"web_search","query":"x"}) - recover them.
+    if (call.args === undefined) {
+      const { name: _n, args: _a, ...rest } = call;
+      if (Object.keys(rest).length) call.args = rest;
+    }
+    if (typeof call.args === 'string') {
+      try { call.args = JSON.parse(call.args); } catch { /* leave as-is */ }
+    }
     const cleanText = text.replace(m[0], '').trim();
     return { call, cleanText };
   } catch {
@@ -172,6 +181,8 @@ export async function runAgent({ userId, conversationId, userText, model, signal
           content += ev.text;
           const visible = mask(ev.text);
           if (visible) emit({ type: 'delta', text: visible });
+        } else if (ev.type === 'reasoning') {
+          emit({ type: 'reasoning', text: ev.text });
         } else if (ev.type === 'done') {
           if (ev.usage) usage = ev.usage;
           if (ev.quota) quota = ev.quota;

@@ -99,6 +99,7 @@ export async function* streamChat({ messages, model = config.brainxiex.model, si
   const decoder = new TextDecoder();
   let buffer = '';
   let full = '';
+  let reasoning = '';
   let usage = null;
   let quota = null;
   let providerError = null;
@@ -130,6 +131,18 @@ export async function* streamChat({ messages, model = config.brainxiex.model, si
             if (fresh) { full += fresh; yield { type: 'delta', text: fresh }; }
             else if (!full) { full = delta; yield { type: 'delta', text: delta }; }
           }
+          // -think models return chain-of-thought in reasoning_content
+          // (delta, message, or top-level - cumulative like content).
+          const rDelta =
+            payload?.choices?.[0]?.delta?.reasoning_content ??
+            payload?.choices?.[0]?.message?.reasoning_content ??
+            payload?.reasoning_content ??
+            '';
+          if (rDelta) {
+            const rFresh = reasoning && rDelta.startsWith(reasoning) ? rDelta.slice(reasoning.length) : (!reasoning ? rDelta : '');
+            if (rFresh) { reasoning += rFresh; yield { type: 'reasoning', text: rFresh }; }
+            else if (!reasoning) { reasoning = rDelta; yield { type: 'reasoning', text: rDelta }; }
+          }
         }
       }
     }
@@ -140,5 +153,5 @@ export async function* streamChat({ messages, model = config.brainxiex.model, si
   if (providerError && !full) {
     throw Object.assign(new Error(`Provider error: ${JSON.stringify(providerError).slice(0, 300)}`), { status: 502 });
   }
-  yield { type: 'done', content: full, usage, quota };
+  yield { type: 'done', content: full, usage, quota, reasoning };
 }

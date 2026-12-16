@@ -104,6 +104,7 @@ export interface CommandEvent {
 export interface ChatEvents {
   onMeta?: (conversationId: string) => void;
   onDelta?: (text: string) => void;
+  onReasoning?: (text: string) => void;
   onTool?: (e: { name: string; args?: any; status: string; error?: string; result?: string }) => void;
   onFile?: (e: FileEditEvent) => void;
   onCommand?: (e: CommandEvent) => void;
@@ -145,6 +146,7 @@ export async function streamChat(message: string, conversationId: string | null,
           try { data = JSON.parse(line.slice(5).trim()); } catch { continue; }
           if (event === 'meta') ev.onMeta?.(data.conversationId);
           else if (event === 'delta') ev.onDelta?.(data.text || '');
+          else if (event === 'reasoning') ev.onReasoning?.(data.text || '');
           else if (event === 'tool') ev.onTool?.(data);
           else if (event === 'file') ev.onFile?.(data);
           else if (event === 'command') ev.onCommand?.(data);

@@ -75,6 +75,8 @@ export async function* streamChat({ messages, model, signal, apiKey }) {
         if (p.usage) usage = p.usage;
         const delta = p?.choices?.[0]?.delta?.content || '';
         if (delta) { full += delta; yield { type: 'delta', text: delta }; }
+        const reasoning = p?.choices?.[0]?.delta?.reasoning_content || '';
+        if (reasoning) yield { type: 'reasoning', text: reasoning };
       }
     }
   } finally {

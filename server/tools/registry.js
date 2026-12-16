@@ -48,17 +48,47 @@ export function inferToolName(obj) {
   return matches.length === 1 ? matches[0] : null;
 }
 
+// Models frequently improvise parameter names - accept common aliases so a
+// call like {"q": "..."} still reaches a tool expecting "query".
+const ARG_ALIASES = {
+  query: ['q', 'keyword', 'keywords', 'search', 'text', 'question', 'prompt'],
+  prompt: ['p', 'text', 'input', 'question', 'query'],
+  url: ['link', 'uri', 'href'],
+  path: ['file', 'file_path', 'filepath', 'filename'],
+  command: ['cmd', 'shell', 'script'],
+  expression: ['expr', 'math', 'calc'],
+  content: ['text', 'body', 'message'],
+};
+
 function validate(args, schema) {
   if (!schema || typeof schema !== 'object') return args || {};
   // Schemas without declared properties pass args through untouched
   // (used by custom HTTP tools that accept arbitrary arguments).
   const props = schema.properties || {};
   if (Object.keys(props).length === 0) return args || {};
+  // Args arriving as a bare string: try JSON, else wrap into the single
+  // required string param (e.g. web_search "query").
+  if (typeof args === 'string') {
+    try { args = JSON.parse(args); } catch {
+      const req = Object.entries(props).filter(([, s]) => s.required);
+      args = req.length === 1 && req[0][1].type === 'string' ? { [req[0][0]]: args } : {};
+    }
+  }
   const out = {};
   for (const [key, spec] of Object.entries(schema.properties || {})) {
-    const v = args?.[key];
+    let v = args?.[key];
     if (v === undefined) {
-      if (spec.required) throw new Error(`Missing required argument: ${key}`);
+      for (const alt of ARG_ALIASES[key] || []) {
+        if (args?.[alt] !== undefined) { v = args[alt]; break; }
+      }
+    }
+    if (v === undefined) {
+      if (spec.required) {
+        const shape = JSON.stringify(Object.fromEntries(
+          Object.entries(props).map(([k, s]) => [k, s.type || 'any'])
+        ));
+        throw new Error(`Missing required argument: ${key}. Expected args shape: ${shape}`);
+      }
       continue;
     }
     const t = spec.type;

@@ -208,6 +208,7 @@ route('POST', '/api/chat', async (req, res, body, params, auth) => {
       signal: ctrl.signal,
       onEvent: (e) => {
         if (e.type === 'delta') { streamedDelta = true; sseSend(res, 'delta', { text: e.text }); }
+        else if (e.type === 'reasoning') sseSend(res, 'reasoning', { text: e.text });
         else if (e.type === 'tool') sseSend(res, 'tool', e);
         else if (e.type === 'file') sseSend(res, 'file', e);
         else if (e.type === 'command') sseSend(res, 'command', e);

@@ -527,6 +527,7 @@ function CommandCard({ cmd }: { cmd: CommandEvent }) {
 // ---------- Chat ----------
 interface ToolEvent { name: string; args?: any; status: 'running' | 'done' | 'error'; error?: string; result?: string }
 type LiveSeg =
+  | { kind: 'thinking'; text: string }
   | { kind: 'text'; text: string }
   | { kind: 'tool'; t: ToolEvent }
   | { kind: 'command'; c: CommandEvent }
@@ -594,6 +595,12 @@ function MessageBubble({ m, onContinue }: { m: LiveMsg; onContinue?: () => void 
         {m.segments?.length ? (
           <div className="flex flex-col gap-1.5">
             {m.segments.map((s, i) => {
+              if (s.kind === 'thinking') return (
+                <details key={i} className="rounded-lg border border-base-300 bg-base-200/40 px-2.5 py-1.5 text-[11px]">
+                  <summary className="cursor-pointer opacity-60 select-none">thinking</summary>
+                  <div className="mt-1 whitespace-pre-wrap opacity-70">{s.text}</div>
+                </details>
+              )
               if (s.kind === 'text') return <div key={i}><Markdown text={s.text} /></div>
               if (s.kind === 'tool') return <div key={i} className="flex flex-wrap gap-1"><ToolChip t={s.t} /></div>
               if (s.kind === 'command') return <CommandCard key={i} cmd={s.c} />
@@ -1916,6 +1923,15 @@ export default function App() {
             return { ...m, content: m.content + t, segments: segs }
           })
           dbg('delta', t)
+        },
+        onReasoning: (t) => {
+          updateLive(m => {
+            const segs = [...(m.segments || [])]
+            const last = segs[segs.length - 1]
+            if (last?.kind === 'thinking') segs[segs.length - 1] = { kind: 'thinking', text: last.text + t }
+            else segs.push({ kind: 'thinking', text: t })
+            return { ...m, segments: segs }
+          })
         },
         onTool: (e) => {
           updateLive(m => {
