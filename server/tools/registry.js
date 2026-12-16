@@ -58,6 +58,9 @@ const ARG_ALIASES = {
   command: ['cmd', 'shell', 'script'],
   expression: ['expr', 'math', 'calc'],
   content: ['text', 'body', 'message'],
+  old_string: ['old', 'find', 'search', 'from', 'match', 'before'],
+  new_string: ['new', 'replace', 'replacement', 'to', 'with', 'after'],
+  replace_all: ['all', 'global'],
 };
 
 function validate(args, schema) {
