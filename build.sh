@@ -11,6 +11,23 @@ cd "$(dirname "$0")"
 
 WHAT="${1:-all}"
 
+# Version bumps run BEFORE any building so every artifact carries the new
+# version. package.sh skips its own bump when build.sh already did it.
+bump_android_version() {
+  local kts="build/android/app/build.gradle.kts" vc vn
+  vc=$(grep -oE 'versionCode = [0-9]+' "$kts" | grep -oE '[0-9]+' || true)
+  [ -n "$vc" ] || return 0
+  vn=$(grep -oE 'versionName = "[^"]+"' "$kts" | grep -oE '"[^"]+"' | tr -d '"' || true)
+  sed -i "s/versionCode = $vc/versionCode = $((vc + 1))/" "$kts"
+  printf '{"versionCode": %s, "versionName": "%s", "notes": ""}\n' "$((vc + 1))" "${vn:-0}" > build/android/version.json
+  export KABAYAN_ANDROID_VERSION_BUMPED=1
+  echo "==> android versionCode $vc -> $((vc + 1))"
+}
+
+bump_desktop_version() {
+  node -e 'const fs=require("fs"),p="build/desktop/package.json",j=JSON.parse(fs.readFileSync(p,"utf8"));const v=String(j.version||"0.0.0").split(".").map(Number);v[2]=(v[2]||0)+1;j.version=v.join(".");fs.writeFileSync(p,JSON.stringify(j,null,2)+"\n");console.log("==> desktop version -> "+j.version)'
+}
+
 build_client() {
   echo "==> client"
   (cd client && npm run build)
@@ -41,9 +58,9 @@ build_desktop() {
 }
 
 case "$WHAT" in
-  all)     build_client; build_android; build_desktop ;;
-  android) build_android ;;
-  desktop) build_client; build_desktop ;;
+  all)     bump_android_version; bump_desktop_version; build_client; build_android; build_desktop ;;
+  android) bump_android_version; build_android ;;
+  desktop) bump_desktop_version; build_client; build_desktop ;;
   web)     build_client ;;
   *) echo "usage: ./build.sh [all|android|desktop|web]"; exit 1 ;;
 esac

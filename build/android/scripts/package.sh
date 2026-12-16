@@ -122,9 +122,11 @@ cp "$ROOT/.env" "$STAGE/kabayan/.env" 2>/dev/null || true
 [ -f "$STAGE/kabayan/.env" ] && (cd "$STAGE" && zip -q "$ASSETS_DIR/kabayan.zip" kabayan/.env)
 ls -lh "$ASSETS_DIR/kabayan.zip"
 
-# Bump versionCode on every package run. NodeService skips asset extraction
-# when the installed versionCode matches its marker, so a new APK with the
-# same versionCode would silently keep stale files (e.g. a missing .env).
+# Bump versionCode on every package run - skipped when ./build.sh already
+# bumped it before building. NodeService skips asset extraction when the
+# installed versionCode matches its marker, so a new APK with the same
+# versionCode would silently keep stale files (e.g. a missing .env).
+if [ -z "${KABAYAN_ANDROID_VERSION_BUMPED:-}" ]; then
 GRADLE_KTS="$ANDROID/app/build.gradle.kts"
 VC=$(grep -oE 'versionCode = [0-9]+' "$GRADLE_KTS" | grep -oE '[0-9]+')
 if [ -n "$VC" ]; then
@@ -140,6 +142,7 @@ cat > "$ANDROID/version.json" <<EOF
 {"versionCode": ${NEW_VC:-0}, "versionName": "${NEW_VN:-0}", "notes": ""}
 EOF
 echo "==> version.json: code ${NEW_VC:-?} (${NEW_VN:-?})"
+fi
 
 echo "==> Done."
 echo "Next: cd $ANDROID && ./gradlew assembleRelease"
