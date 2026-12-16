@@ -45,16 +45,20 @@ function semverGt(a, b) {
   return false;
 }
 
-function downloadFile(url, dest) {
+function downloadFile(url, dest, onProgress) {
   return new Promise((resolve, reject) => {
     const file = fs.createWriteStream(dest);
     const mod = url.startsWith('https') ? require('node:https') : require('node:http');
+    let received = 0;
+    let total = 0;
     const get = (u, redirects = 0) => {
       mod.get(u, { headers: { 'User-Agent': 'KABAYAN-Desktop' } }, (res) => {
         if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location && redirects < 5) {
           res.resume(); return get(new URL(res.headers.location, u).href, redirects + 1);
         }
         if (res.statusCode !== 200) { res.resume(); return reject(new Error(`HTTP ${res.statusCode}`)); }
+        total = parseInt(res.headers['content-length'], 10) || 0;
+        res.on('data', (chunk) => { received += chunk.length; onProgress?.({ received, total }); });
         res.pipe(file);
         file.on('finish', () => file.close(resolve));
       }).on('error', reject);
@@ -63,8 +67,27 @@ function downloadFile(url, dest) {
   });
 }
 
+function sendUpdateProgress(evt) {
+  for (const w of BrowserWindow.getAllWindows()) {
+    if (!w.isDestroyed()) w.webContents.send('kabayan:update-progress', evt);
+  }
+}
+
 async function checkForUpdates(manual = false) {
+  const emit = (e) => sendUpdateProgress(e);
+  const progressSender = () => {
+    let last = 0;
+    return ({ received, total }) => {
+      const now = Date.now();
+      const percent = total ? Math.floor((received / total) * 100) : -1;
+      if (now - last > 150 || percent === 100) {
+        last = now;
+        emit({ stage: 'download', received, total, percent });
+      }
+    };
+  };
   const fail = async () => {
+    emit({ stage: 'error' });
     if (manual) await dialog.showMessageBox({
       type: 'warning', title: 'KABAYAN Update',
       message: 'Gagal cek update.', detail: 'Periksa koneksi internet lalu coba lagi.',
@@ -82,6 +105,7 @@ async function checkForUpdates(manual = false) {
         type: 'info', title: 'KABAYAN Update',
         message: `KABAYAN v${app.getVersion()} sudah versi terbaru.`,
       });
+      emit({ stage: 'idle' });
       return 'latest';
     }
 
@@ -94,12 +118,14 @@ async function checkForUpdates(manual = false) {
       defaultId: 0,
       cancelId: 1,
     });
-    if (response !== 0) return 'cancelled';
+    if (response !== 0) { emit({ stage: 'idle' }); return 'cancelled'; }
 
     // deb install: download .deb then install via pkexec (polkit GUI auth)
     if (process.platform === 'linux' && !process.env.APPIMAGE && info.deb) {
       const debDest = path.join(app.getPath('temp'), path.basename(new URL(info.deb).pathname) || 'kabayan-update.deb');
-      await downloadFile(info.deb, debDest);
+      emit({ stage: 'download', received: 0, total: 0, percent: -1 });
+      await downloadFile(info.deb, debDest, progressSender());
+      emit({ stage: 'install' });
       const ok = await new Promise((resolve) => {
         const child = spawn('pkexec', ['sh', '-c', `dpkg -i '${debDest}' && apt-get install -f -y`], { stdio: 'ignore' });
         child.on('error', () => resolve(false)); // pkexec missing -> manual fallback
@@ -120,11 +146,14 @@ async function checkForUpdates(manual = false) {
           detail: `Install manual: sudo dpkg -i ${debDest}`,
         });
       }
+      emit({ stage: 'done' });
       return 'done';
     }
 
     const dest = path.join(app.getPath('temp'), path.basename(new URL(info.url).pathname) || 'kabayan-update.bin');
-    await downloadFile(info.url, dest);
+    emit({ stage: 'download', received: 0, total: 0, percent: -1 });
+    await downloadFile(info.url, dest, progressSender());
+    emit({ stage: 'install' });
 
     if (process.platform === 'win32') {
       // NSIS installer - silent install, then quit so it can replace files
@@ -147,6 +176,7 @@ async function checkForUpdates(manual = false) {
         detail: `Install manual: ${dest}`,
       });
     }
+    emit({ stage: 'done' });
     return 'done';
   } catch { return fail(); }
 }

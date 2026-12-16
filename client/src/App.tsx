@@ -18,6 +18,7 @@ type DeskBridge = {
   isMaximized: () => Promise<boolean>
   onMaximizeChange: (cb: (v: boolean) => void) => () => void
   checkUpdate: () => Promise<string>
+  onUpdateProgress: (cb: (e: { stage: string; received?: number; total?: number; percent?: number }) => void) => () => void
 }
 const deskBridge = (): DeskBridge | null => (window as any).kabayanDesktop || null
 
@@ -267,8 +268,17 @@ function Sidebar(props: {
 }) {
   const [memText, setMemText] = useState('')
   const [usage, setUsage] = useState<{ requests?: number; totalTokens?: number; limit?: { remaining?: number } } | null>(null)
+  const [upd, setUpd] = useState<{ stage: string; percent: number } | null>(null)
   useEffect(() => {
     api.usage().then(r => setUsage(r.usage)).catch(() => {})
+  }, [])
+  useEffect(() => {
+    const d = deskBridge()
+    if (!d?.onUpdateProgress) return
+    return d.onUpdateProgress((e) => {
+      if (e.stage === 'download' || e.stage === 'install') setUpd({ stage: e.stage, percent: e.percent ?? -1 })
+      else setUpd(null)
+    })
   }, [])
   const remaining = usage?.limit?.remaining
   return (
@@ -401,6 +411,22 @@ function Sidebar(props: {
           </button>
         </div>
       </aside>
+      {upd && (
+        <div className="fixed bottom-4 right-4 z-50 w-72 rounded-xl border border-base-300 bg-base-100 shadow-2xl p-4">
+          <div className="flex items-center gap-2 text-sm font-semibold">
+            <svg className="animate-spin shrink-0" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round"><path d="M21 12a9 9 0 1 1-6.2-8.56"/></svg>
+            {upd.stage === 'install' ? 'Menginstall update…' : 'Mengunduh update…'}
+          </div>
+          {upd.stage === 'download' && upd.percent >= 0 && (
+            <div className="mt-3">
+              <div className="h-2 rounded-full bg-base-300 overflow-hidden">
+                <div className="h-full bg-primary transition-all duration-200" style={{ width: `${upd.percent}%` }} />
+              </div>
+              <div className="mt-1.5 text-[11px] opacity-60 text-right">{upd.percent}%</div>
+            </div>
+          )}
+        </div>
+      )}
     </>
   )
 }
