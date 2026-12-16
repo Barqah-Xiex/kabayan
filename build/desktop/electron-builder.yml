@@ -1,0 +1,66 @@
+appId: com.brainxiex.kabayan
+productName: KABAYAN
+executableName: kabayan
+copyright: Copyright © Brainxiex Development
+
+directories:
+  output: dist
+  buildResources: build
+
+files:
+  - main.cjs
+  - preload.cjs
+  - package.json
+
+extraResources:
+  - from: esm-package.json
+    to: kabayan/package.json
+  - from: ../../.env
+    to: kabayan/.env
+  - from: ../../server
+    to: kabayan/server
+    filter:
+      - "**/*"
+      - "!**/node_modules/**"
+  - from: ../../client/dist
+    to: kabayan/client/dist
+  - from: ../../client/public/icons/icon-512.png
+    to: kabayan/icon.png
+
+asar: true
+
+win:
+  target:
+    - nsis
+  artifactName: KABAYAN-${version}-Setup.${ext}
+  signAndEditExecutable: false
+
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+
+mac:
+  target:
+    - dmg
+    - zip
+  category: public.app-category.productivity
+  artifactName: KABAYAN-${version}-mac.${ext}
+  hardenedRuntime: true
+
+dmg:
+  artifactName: KABAYAN-${version}-mac.dmg
+
+linux:
+  target:
+    - AppImage
+    - deb
+  category: Utility
+  synopsis: Autonomous AI Agent by Brainxiex Development
+  artifactName: KABAYAN-${version}.${ext}
+  icon: build/icon-512.png
+
+deb:
+  artifactName: KABAYAN-${version}.${ext}
+  afterInstall: scripts/after-install.sh

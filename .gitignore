@@ -1,0 +1,28 @@
+node_modules/
+.env
+client/node_modules/
+client/dist/
+*.log
+.DS_Store
+storage/
+workspaces/
+.bash_history
+autocommit
+
+# android build artifacts + generated bundled assets (rebuilt by build/android/scripts/package.sh)
+build/android/.gradle/
+build/android/build/
+build/android/app/build/
+build/android/local.properties
+build/android/app/src/main/assets/kabayan/
+build/android/app/src/main/assets/kabayan.zip
+build/android/.staging/
+*.apk
+*.aab
+build/android/release.keystore
+
+# desktop build outputs
+dist/
+build/desktop/dist/
+build/desktop/node_modules/
+build/android/app/src/main/jniLibs/

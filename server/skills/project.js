@@ -1,0 +1,135 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { projectDir } from '../tools/workspace.js';
+
+// Project context discovery - same idea as Codex (AGENTS.md), Claude Code
+// (CLAUDE.md + .claude/skills), Copilot (.github/copilot-instructions.md),
+// Devin (.devin/skills), Cursor (.cursorrules / .cursor/rules).
+// Scans the user's project root once per run and injects what it finds into
+// the system prompt. Project skills are listed with their SKILL.md path so
+// the agent can load full content on demand via read_file.
+
+const INSTRUCTION_FILES = [
+  'AGENTS.md',
+  'CLAUDE.md',
+  'GEMINI.md',
+  '.cursorrules',
+  '.windsurfrules',
+  '.github/copilot-instructions.md',
+  '.github/instructions.md',
+];
+
+const SKILL_DIRS = [
+  '.devin/skills',
+  '.claude/skills',
+  '.agents/skills',
+  '.cursor/skills',
+  '.github/skills',
+];
+
+const MAX_FILE_BYTES = 20 * 1024;
+const MAX_TOTAL_BYTES = 30 * 1024;
+const cache = new Map(); // userId -> { at, value }
+const CACHE_MS = 60_000;
+
+function parseFrontmatter(raw) {
+  const m = raw.match(/^---\n([\s\S]*?)\n---\n?([\s\S]*)$/);
+  if (!m) return { meta: {}, body: raw };
+  const meta = {};
+  for (const line of m[1].split('\n')) {
+    const kv = line.match(/^(\w+):\s*(.*)$/);
+    if (kv) meta[kv[1]] = kv[2].trim();
+  }
+  return { meta, body: m[2] };
+}
+
+async function readCapped(file) {
+  try {
+    const st = await fs.stat(file);
+    if (!st.isFile() || st.size > MAX_FILE_BYTES) return null;
+    return await fs.readFile(file, 'utf8');
+  } catch { return null; }
+}
+
+export async function discoverProjectContext(userId) {
+  const hit = cache.get(userId);
+  if (hit && Date.now() - hit.at < CACHE_MS) return hit.value;
+
+  const value = { instructions: [], skills: [], root: null };
+  try {
+    const root = await projectDir(userId);
+    value.root = root;
+    let budget = MAX_TOTAL_BYTES;
+
+    for (const rel of INSTRUCTION_FILES) {
+      if (budget <= 0) break;
+      const raw = await readCapped(path.join(root, rel));
+      if (raw == null) continue;
+      const slice = raw.slice(0, budget);
+      budget -= slice.length;
+      value.instructions.push({ path: rel, content: slice });
+    }
+
+    for (const dirRel of SKILL_DIRS) {
+      const dir = path.join(root, dirRel);
+      let entries = [];
+      try { entries = await fs.readdir(dir, { withFileTypes: true }); } catch { continue; }
+      for (const e of entries) {
+        if (!e.isDirectory()) continue;
+        const skillMd = path.join(dir, e.name, 'SKILL.md');
+        const raw = await readCapped(skillMd);
+        if (raw == null) continue;
+        const { meta, body } = parseFrontmatter(raw);
+        const description = meta.description
+          || body.split('\n').map(l => l.trim()).find(l => l && !l.startsWith('#'))?.slice(0, 200)
+          || '';
+        value.skills.push({
+          name: meta.name || e.name,
+          description,
+          path: path.join(dirRel, e.name, 'SKILL.md'),
+        });
+      }
+    }
+  } catch { /* no project context */ }
+
+  cache.set(userId, { at: Date.now(), value });
+  return value;
+}
+
+export async function getProjectSkill(userId, name) {
+  const ctx = await discoverProjectContext(userId);
+  const s = (ctx.skills || []).find(x => x.name === String(name));
+  if (!s) return null;
+  const root = await projectDir(userId);
+  const raw = await readCapped(path.join(root, s.path));
+  if (raw == null) return null;
+  const { meta, body } = parseFrontmatter(raw);
+  return {
+    name: s.name,
+    description: s.description || meta.description || '',
+    body: body.replace(/^\n+/, ''),
+    path: s.path,
+    source: 'project',
+    readonly: true,
+  };
+}
+
+export function projectContextSection(ctx) {
+  if (!ctx || (!ctx.instructions.length && !ctx.skills.length)) return '';
+  const parts = ['\nProject context (files found in the mounted project - follow them):'];
+  for (const ins of ctx.instructions) {
+    parts.push(`\n--- ${ins.path} ---\n${ins.content}`);
+  }
+  if (ctx.skills.length) {
+    parts.push('\nProject skills (load full instructions with read_file when relevant):');
+    for (const s of ctx.skills) {
+      parts.push(`- ${s.name}: ${s.description} (${s.path})`);
+    }
+  }
+  return parts.join('\n');
+}
+
+// Exposed for tests / future per-project invalidation.
+export function clearProjectContextCache(userId) {
+  if (userId) cache.delete(userId); else cache.clear();
+}

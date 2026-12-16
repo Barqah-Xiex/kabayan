@@ -1,0 +1,181 @@
+@import "tailwindcss";
+
+/* Bundled fonts (offline-safe - no Google Fonts CDN dependency) */
+@font-face {
+  font-family: 'Inter';
+  src: url('/fonts/inter.woff2') format('woff2');
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'JetBrains Mono';
+  src: url('/fonts/jetbrains-mono.woff2') format('woff2');
+  font-weight: 100 800;
+  font-style: normal;
+  font-display: swap;
+}
+
+@plugin "daisyui" {
+  themes: kabayan light;
+}
+@plugin "daisyui/theme" {
+  name: "kabayan";
+  default: true;
+  prefersdark: true;
+  color-scheme: dark;
+  /* Palette mirrors brainxiex.com dark theme */
+  --color-base-100: hsl(211.2 100% 6.902%);
+  --color-base-200: hsl(211.2 100% 5.4118%);
+  --color-base-300: hsl(211.2 100% 4.9706%);
+  --color-base-content: hsl(211.2 56.701% 80.98%);
+  --color-primary: hsl(211.11 97.59% 16.275%);
+  --color-primary-content: hsl(211.11 100% 83.255%);
+  --color-secondary: hsl(226.83 100% 67.843%);
+  --color-secondary-content: hsl(211.11 100% 83.255%);
+  --color-accent: hsl(211.11 97.59% 16.275%);
+  --color-accent-content: hsl(211.11 100% 83.255%);
+  --color-neutral: hsl(211.11 97.59% 16.275%);
+  --color-neutral-content: hsl(211.11 100% 83.255%);
+  --color-info: hsl(211.11 97.59% 16.275%);
+  --color-info-content: hsl(211.11 100% 83.255%);
+  --color-success: oklch(76% 0.177 163.223);
+  --color-success-content: oklch(37% 0.077 168.94);
+  --color-warning: oklch(82% 0.189 84.429);
+  --color-warning-content: oklch(41% 0.112 45.904);
+  --color-error: oklch(71% 0.194 13.428);
+  --color-error-content: oklch(27% 0.105 12.094);
+  --radius-selector: 0.5rem;
+  --radius-field: 0.5rem;
+  --radius-box: 0.5rem;
+  --size-selector: 0.25rem;
+  --size-field: 0.25rem;
+  --border: 1px;
+  --depth: 0;
+  --noise: 0;
+}
+
+html, body, #root {
+  height: 100%;
+}
+
+body {
+  font-family: 'Inter', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+/* route Tailwind's font-mono utility to JetBrains Mono too */
+.font-mono {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+/* Android WebView needs the -webkit- prefix for text selection handles */
+.select-text, .select-text * {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+/*
+ * KABAYAN buttons - plain CSS, NOT daisyUI .btn (daisyUI buttons are buggy
+ * in this project). Use .kx-btn + variant.
+ */
+.kx-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  border-radius: 0.6rem;
+  padding: 0.55rem 1rem;
+  font-size: 0.875rem;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  border: 1px solid transparent;
+  transition: opacity 0.15s ease, background-color 0.15s ease, border-color 0.15s ease;
+  user-select: none;
+  white-space: nowrap;
+}
+.kx-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.kx-btn:not(:disabled):hover { opacity: 0.88; }
+.kx-btn:focus-visible { outline: 2px solid var(--color-secondary); outline-offset: 2px; }
+
+.kx-btn-primary {
+  background: var(--color-secondary);
+  color: var(--color-secondary-content);
+}
+.kx-btn-dark {
+  background: var(--color-primary);
+  color: var(--color-primary-content);
+  border-color: color-mix(in oklab, var(--color-secondary) 35%, transparent);
+}
+.kx-btn-ghost {
+  background: transparent;
+  color: var(--color-base-content);
+  border-color: var(--color-base-300);
+}
+.kx-btn-ghost:hover:not(:disabled) { background: var(--color-base-200); opacity: 1; }
+.kx-btn-danger {
+  background: transparent;
+  color: var(--color-error);
+  border-color: color-mix(in oklab, var(--color-error) 40%, transparent);
+}
+.kx-btn-sm { padding: 0.35rem 0.7rem; font-size: 0.75rem; border-radius: 0.5rem; }
+.kx-btn-xs { padding: 0.2rem 0.5rem; font-size: 0.7rem; border-radius: 0.4rem; }
+.kx-btn-icon { padding: 0.4rem; }
+
+/* Form controls stay on daisyUI input/textarea (not buttons) */
+.kx-field {
+  width: 100%;
+  border-radius: 0.6rem;
+  border: 1px solid var(--color-base-300);
+  background: var(--color-base-100);
+  color: var(--color-base-content);
+  padding: 0.6rem 0.85rem;
+  font-size: 0.9rem;
+  outline: none;
+  transition: border-color 0.15s ease;
+}
+.kx-field:focus { border-color: var(--color-secondary); }
+.kx-field::placeholder { color: color-mix(in oklab, var(--color-base-content) 45%, transparent); }
+
+/* Markdown body inside chat bubbles */
+.md-body { line-height: 1.65; }
+.md-body p { margin: 0.4em 0; }
+.md-body pre {
+  background: hsl(211.2 100% 4%);
+  border: 1px solid hsl(211.2 100% 12%);
+  border-radius: 0.75rem;
+  padding: 0.9rem 1rem;
+  overflow-x: auto;
+  margin: 0.6em 0;
+  font-size: 0.85rem;
+}
+.md-body code {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.85em;
+}
+.md-body :not(pre) > code {
+  background: hsl(211.2 100% 12%);
+  padding: 0.15em 0.35em;
+  border-radius: 0.35rem;
+}
+.md-body ul, .md-body ol { margin: 0.4em 0; padding-left: 1.4em; }
+.md-body ul { list-style: disc; }
+.md-body ol { list-style: decimal; }
+.md-body blockquote {
+  border-left: 3px solid var(--color-secondary);
+  padding-left: 0.9em;
+  color: color-mix(in oklab, var(--color-base-content) 70%, transparent);
+  margin: 0.5em 0;
+}
+.md-body table { border-collapse: collapse; margin: 0.6em 0; }
+.md-body th, .md-body td { border: 1px solid hsl(211.2 100% 14%); padding: 0.35em 0.7em; }
+.md-body a { color: var(--color-secondary); text-decoration: underline; }
+.md-body h1, .md-body h2, .md-body h3 { font-weight: 700; margin: 0.7em 0 0.3em; }
+.md-body h1 { font-size: 1.3em; } .md-body h2 { font-size: 1.15em; } .md-body h3 { font-size: 1.05em; }
+
+/* Electron frameless window: keep the mobile sidebar drawer + backdrop
+   below the custom 36px titlebar */
+.kabayan-desktop aside.inset-y-0 { top: 2.25rem; }
+.kabayan-desktop .drawer-backdrop { top: 2.25rem; }

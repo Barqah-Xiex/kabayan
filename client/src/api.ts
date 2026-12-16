@@ -1,0 +1,156 @@
+const TOKEN_KEY = 'kabayan_token';
+
+export function getToken() { return localStorage.getItem(TOKEN_KEY); }
+export function setToken(t: string | null) {
+  if (t) localStorage.setItem(TOKEN_KEY, t); else localStorage.removeItem(TOKEN_KEY);
+}
+
+async function req<T>(path: string, opts: RequestInit = {}): Promise<T> {
+  const res = await fetch(path, {
+    ...opts,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(getToken() ? { Authorization: `Bearer ${getToken()}` } : {}),
+      ...(opts.headers || {}),
+    },
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error((data as any).error || `HTTP ${res.status}`);
+  return data as T;
+}
+
+export interface User { id: string; email: string; display_name: string }
+export interface Conversation {
+  id: string; title: string; model: string;
+  created_at: string; updated_at: string; message_count?: number;
+}
+export interface ChatMessage {
+  id?: number; role: 'user' | 'assistant' | 'tool' | 'system';
+  content: string; tool_calls?: any; tool_call_id?: string | null;
+  created_at?: string;
+}
+export interface Memory { id: string; kind: string; content: string; created_at: string; updated_at: string }
+
+export interface ToolInfo { name: string; description: string; parameters?: any; source?: string; permission?: string }
+export interface McpServerInfo { name: string; transport?: 'http' | 'stdio'; url?: string; command?: string; args?: string[]; cwd?: string; managed: 'env' | 'file'; state: string; tools: number; error?: string | null }
+export interface CustomToolInfo { name: string; description?: string; url: string; method?: string }
+export interface ModelInfo { id: string; name: string; provider: string }
+
+export const api = {
+  listModels: () => req<{ models: ModelInfo[]; default: string }>('/api/models'),
+  listTools: () => req<{ tools: ToolInfo[]; skills: { name: string; description: string }[]; providers: { id: string; name: string; configured: boolean }[] }>('/api/tools'),
+  oauthStatus: () => req<{ brainxiex: boolean; clientId: string | null }>('/api/auth/oauth-status'),
+  brainxiexLoginUrl: () => '/api/auth/brainxiex/start',
+  brainxiexTokenUrl: () => req<{ url: string }>('/api/auth/brainxiex/token-url'),
+  brainxiexTokenLogin: (access_token: string, refresh_token?: string) =>
+    req<{ token: string; user: User }>('/api/auth/brainxiex/token', { method: 'POST', body: JSON.stringify({ access_token, refresh_token }) }),
+  deviceStart: () => req<{ device_code: string; verification_uri_complete: string; interval: number; expires_in: number }>('/api/auth/device/start', { method: 'POST', body: '{}' }),
+  devicePoll: (device_code: string) => req<{ status: string; token?: string; user?: User }>('/api/auth/device/poll', { method: 'POST', body: JSON.stringify({ device_code }) }),
+  apikeyStatus: () => req<{ hasKey: boolean; source: string | null }>('/api/auth/apikey-status'),
+  usage: () => req<{ usage: { requests?: number; totalTokens?: number; quota?: { remaining?: number }; limit?: { remaining?: number; checkedAt?: string } } }>('/api/usage'),
+  saveApikey: (key: string) => req('/api/auth/apikey', { method: 'POST', body: JSON.stringify({ key }) }),
+  clearApikey: () => req('/api/auth/apikey', { method: 'DELETE' }),
+  register: (email: string, password: string, displayName: string) =>
+    req<{ token: string; user: User }>('/api/auth/register', { method: 'POST', body: JSON.stringify({ email, password, displayName }) }),
+  login: (email: string, password: string) =>
+    req<{ token: string; user: User }>('/api/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) }),
+  logout: () => req('/api/auth/logout', { method: 'POST', body: '{}' }),
+  me: () => req<{ user: User }>('/api/auth/me'),
+  listConversations: () => req<{ conversations: Conversation[] }>('/api/conversations'),
+  createConversation: (title?: string) => req<Conversation>('/api/conversations', { method: 'POST', body: JSON.stringify({ title }) }),
+  getConversation: (id: string) => req<{ conversation: Conversation }>(`/api/conversations/${id}`),
+  deleteConversation: (id: string) => req(`/api/conversations/${id}`, { method: 'DELETE' }),
+  listMessages: (id: string) => req<{ messages: ChatMessage[] }>(`/api/conversations/${id}/messages`),
+  listMemories: () => req<{ memories: Memory[] }>('/api/memories'),
+  addMemory: (content: string, kind = 'note') => req('/api/memories', { method: 'POST', body: JSON.stringify({ content, kind }) }),
+  deleteMemory: (id: string) => req(`/api/memories/${id}`, { method: 'DELETE' }),
+  getSettings: () => req<{ settings: { customPrompt?: string; projectPath?: string | null; disabledTools?: string[]; maxIterations?: number | null }; cwd?: string }>('/api/settings'),
+  saveSettings: (patch: { customPrompt?: string; projectPath?: string | null; disabledTools?: string[]; maxIterations?: number | null }) =>
+    req<{ settings: { customPrompt?: string; projectPath?: string | null } }>('/api/settings', { method: 'PUT', body: JSON.stringify(patch) }),
+  browseFs: (path?: string) => req<{ path: string; parent: string | null; dirs: string[]; home?: string; roots?: { path: string; label: string }[] }>(`/api/fs/browse${path ? `?path=${encodeURIComponent(path)}` : ''}`),
+  listIntegrations: () => req<{ mcp: McpServerInfo[]; customTools: CustomToolInfo[]; tools: ToolInfo[] }>('/api/integrations'),
+  addMcpServer: (b: { name: string; url?: string; headers?: Record<string, string>; command?: string; args?: string[]; env?: Record<string, string>; cwd?: string }) =>
+    req('/api/mcp/servers', { method: 'POST', body: JSON.stringify(b) }),
+  removeMcpServer: (name: string) => req(`/api/mcp/servers/${name}`, { method: 'DELETE' }),
+  reconnectMcp: (name: string) => req(`/api/mcp/servers/${name}/reconnect`, { method: 'POST', body: '{}' }),
+  addCustomTool: (b: { name: string; description?: string; url: string; method?: string; headers?: Record<string, string>; parameters?: string }) =>
+    req('/api/custom-tools', { method: 'POST', body: JSON.stringify(b) }),
+  removeCustomTool: (name: string) => req(`/api/custom-tools/${name}`, { method: 'DELETE' }),
+  testCustomTool: (name: string) => req<{ status: number; ok: boolean; sample: string }>(`/api/custom-tools/${name}/test`, { method: 'POST', body: '{}' }),
+  listSkills: () => req<{ skills: { name: string; description: string; source: string; readonly: boolean; path?: string }[] }>('/api/skills'),
+  getSkill: (name: string) => req<{ skill: { name: string; description: string; body: string; source: string; readonly: boolean } }>(`/api/skills/${name}`),
+  createSkill: (b: { name: string; description?: string; body: string }) => req('/api/skills', { method: 'POST', body: JSON.stringify(b) }),
+  updateSkill: (name: string, b: { name?: string; description?: string; body: string }) => req(`/api/skills/${name}`, { method: 'PUT', body: JSON.stringify(b) }),
+  deleteSkill: (name: string) => req(`/api/skills/${name}`, { method: 'DELETE' }),
+  terminalCreate: () => req<{ id: string; cwd: string; pty?: boolean }>('/api/terminal', { method: 'POST', body: '{}' }),
+  terminalInput: (id: string, data: string) => req(`/api/terminal/${id}/input`, { method: 'POST', body: JSON.stringify({ data }) }),
+  terminalKill: (id: string) => req(`/api/terminal/${id}`, { method: 'DELETE' }),
+};
+
+export interface FileDiffLine { t: ' ' | '-' | '+'; text: string; oldNo?: number; newNo?: number }
+export interface FileDiffHunk { oldStart: number; newStart: number; lines: FileDiffLine[] }
+export interface FileEditEvent {
+  type: 'file'; path: string; action: 'create' | 'write' | 'edit' | 'read';
+  diff?: { added: number; removed: number; hunks: FileDiffHunk[] };
+  lines?: number;
+}
+
+export interface CommandEvent {
+  type: 'command'; command: string;
+  status: 'running' | 'done' | 'error';
+  output?: string; exitCode?: number; durationMs?: number; timedOut?: boolean;
+}
+
+export interface ChatEvents {
+  onMeta?: (conversationId: string) => void;
+  onDelta?: (text: string) => void;
+  onTool?: (e: { name: string; args?: any; status: string; error?: string; result?: string }) => void;
+  onFile?: (e: FileEditEvent) => void;
+  onCommand?: (e: CommandEvent) => void;
+  onDone?: (conversationId?: number) => void;
+  onError?: (message: string) => void;
+}
+
+// POST /api/chat with SSE streaming
+export async function streamChat(message: string, conversationId: string | null, ev: ChatEvents, model?: string): Promise<void> {
+  const res = await fetch('/api/chat', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(getToken() ? { Authorization: `Bearer ${getToken()}` } : {}),
+    },
+    body: JSON.stringify({ message, conversationId, ...(model ? { model } : {}) }),
+  });
+  if (!res.ok || !res.body) {
+    const d = await res.json().catch(() => ({}));
+    throw new Error((d as any).error || `HTTP ${res.status}`);
+  }
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const parts = buffer.split('\n\n');
+    buffer = parts.pop() || '';
+    let event = '';
+    for (const part of parts) {
+      event = '';
+      for (const line of part.split('\n')) {
+        if (line.startsWith('event:')) event = line.slice(6).trim();
+        else if (line.startsWith('data:')) {
+          let data: any = {};
+          try { data = JSON.parse(line.slice(5).trim()); } catch { continue; }
+          if (event === 'meta') ev.onMeta?.(data.conversationId);
+          else if (event === 'delta') ev.onDelta?.(data.text || '');
+          else if (event === 'tool') ev.onTool?.(data);
+          else if (event === 'file') ev.onFile?.(data);
+          else if (event === 'command') ev.onCommand?.(data);
+          else if (event === 'done') ev.onDone?.(data.conversationId);
+          else if (event === 'error') ev.onError?.(data.error || 'Agent error');
+        }
+      }
+    }
+  }
+}

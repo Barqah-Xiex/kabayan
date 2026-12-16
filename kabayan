@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+# KABAYAN control menu - start/stop/restart the server, view logs,
+# and toggle "run on boot" (systemd service).
+set -uo pipefail
+cd "$(dirname "$0")"
+ROOT="$PWD"
+UNIT=/etc/systemd/system/kabayan.service
+SRC="$ROOT/deploy/kabayan.service"
+URL="http://127.0.0.1:8787"
+
+install_unit() {
+  if [ ! -f "$UNIT" ]; then
+    cp "$SRC" "$UNIT" && systemctl daemon-reload
+    echo "    systemd unit terinstall"
+  fi
+}
+
+have_systemd() { command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; }
+
+# kill stray manually-started server so systemd can bind the port
+kill_stray() { pkill -f "node server/index.js" 2>/dev/null; sleep 0.5; }
+
+start_srv() {
+  install_unit
+  kill_stray
+  systemctl start kabayan
+  sleep 1
+  if systemctl is-active --quiet kabayan; then
+    echo "KABAYAN running -> $URL"
+  else
+    echo "Gagal start. Cek: journalctl -u kabayan -n 30 --no-pager"
+  fi
+}
+
+stop_srv() {
+  systemctl stop kabayan 2>/dev/null
+  kill_stray
+  echo "KABAYAN stopped"
+}
+
+status_srv() {
+  echo "--- systemd ---"
+  systemctl is-active kabayan 2>/dev/null | sed 's/^/active: /'
+  systemctl is-enabled kabayan 2>/dev/null | sed 's/^/enabled (run on boot): /'
+  echo "--- health ---"
+  curl -fsS -m 3 "$URL/api/health" 2>/dev/null && echo || echo "(tidak merespon)"
+}
+
+logs() { journalctl -u kabayan -n 80 --no-pager; echo; echo "(Ctrl+C untuk keluar live tail)"; journalctl -u kabayan -f; }
+
+boot_on() {
+  install_unit
+  systemctl enable kabayan
+  systemctl start kabayan
+  echo "Run on boot: AKTIF (service enabled + started)"
+}
+
+boot_off() {
+  systemctl disable kabayan 2>/dev/null
+  echo "Run on boot: MATI (service disabled - server tetap jalan sampai direstart)"
+}
+
+build_all() { ./build.sh; }
+
+while true; do
+  echo
+  echo "===== KABAYAN ====="
+  st=$(systemctl is-active kabayan 2>/dev/null || echo unknown)
+  en=$(systemctl is-enabled kabayan 2>/dev/null || echo unknown)
+  echo "Server : $st   |   Run on boot: $en"
+  echo "----------------"
+  cat <<'EOF'
+  1) Start server
+  2) Stop server
+  3) Restart server
+  4) Status
+  5) Logs
+  6) Run on boot: ON
+  7) Run on boot: OFF
+  8) Build (./build.sh)
+  9) Exit
+EOF
+  read -rp "Pilih [1-9]: " c
+  case "$c" in
+    1) start_srv ;;
+    2) stop_srv ;;
+    3) install_unit; kill_stray; systemctl restart kabayan; sleep 1; systemctl is-active --quiet kabayan && echo "restarted" || echo "gagal - journalctl -u kabayan -n 30" ;;
+    4) status_srv ;;
+    5) logs ;;
+    6) boot_on ;;
+    7) boot_off ;;
+    8) build_all ;;
+    9) exit 0 ;;
+    *) echo "pilihan tidak valid" ;;
+  esac
+done

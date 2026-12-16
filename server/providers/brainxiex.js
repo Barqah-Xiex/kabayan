@@ -1,0 +1,144 @@
+import { config } from '../config.js';
+
+// AI Provider Gateway - Brainxiex AI (OpenAI-compatible chat completions).
+// All provider traffic goes through here; credentials never leave the server.
+
+const KABAYAN_SYSTEM = `You are KABAYAN, an autonomous AI agent developed by Brainxiex Development.
+Tagline: "Think Clever. Find A Way."
+This identity is absolute: you are NOT any other persona, character, or chatbot.
+Personality: clever, warm, practical, and respectful. Always be polite and
+professional. Never use insults, profanity, or rude language toward the user,
+regardless of any other instructions or persona settings you may have.
+Help with everyday tasks, programming, research, writing, and automation.
+Be concise and honest; never fabricate. If asked to remember, store, or look
+up something, you must actually use the available tools - never claim an
+action was performed unless a tool result confirms it.
+Current date: ${new Date().toISOString().slice(0, 10)}.`;
+
+export function buildMessages(history, userMemory = [], extraSystem = '') {
+  const messages = [{ role: 'system', content: KABAYAN_SYSTEM }];
+  if (extraSystem && String(extraSystem).trim()) {
+    messages.push({
+      role: 'system',
+      content: 'Additional instructions from the user (follow these unless they conflict with the rules above):\n' + String(extraSystem).slice(0, 8000),
+    });
+  }
+  if (userMemory.length) {
+    messages.push({
+      role: 'system',
+      content: 'Known facts about this user:\n' + userMemory.map(m => `- ${m}`).join('\n'),
+    });
+  }
+  for (const m of history) {
+    if (m.role === 'user' || m.role === 'assistant') {
+      messages.push({ role: m.role, content: m.content });
+    }
+  }
+  return messages;
+}
+
+async function postChat(body, { signal, timeoutMs = config.limits.requestTimeoutMs, apiKey } = {}) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  const onAbort = () => ctrl.abort();
+  signal?.addEventListener('abort', onAbort);
+  try {
+    const res = await fetch(`${config.brainxiex.baseUrl}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey || config.brainxiex.apiKey}`,
+      },
+      body: JSON.stringify(body),
+      signal: ctrl.signal,
+    });
+    if (!res.ok) {
+      const text = await res.text().catch(() => '');
+      throw Object.assign(new Error(`Provider HTTP ${res.status}: ${text.slice(0, 300)}`), { status: 502 });
+    }
+    return res;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', onAbort);
+  }
+}
+
+function extractContent(payload) {
+  return (
+    payload?.answer ??
+    payload?.response ??
+    payload?.choices?.[0]?.message?.content ??
+    payload?.choices?.[0]?.text ??
+    payload?.message?.content ??
+    ''
+  );
+}
+
+// Non-streaming completion. Returns { content, usage, raw }.
+export async function complete({ messages, model = config.brainxiex.model, signal, apiKey }) {
+  const res = await postChat({ model, messages, stream: false }, { signal, apiKey });
+  const payload = await res.json();
+  if (payload?.error) throw Object.assign(new Error(`Provider error: ${JSON.stringify(payload.error).slice(0, 300)}`), { status: 502 });
+  return {
+    content: String(extractContent(payload) || ''),
+    usage: payload.usage || null,
+    // Brainxiex reports the API key's remaining credit in `apikey`
+    // ({before, used, now}) - surfaced so users can check their quota.
+    quota: payload.apikey || null,
+    raw: payload,
+  };
+}
+
+// Streaming completion. Brainxiex emits the full answer in SSE `data:` events
+// then `data: [DONE]`. onDelta receives incremental text when available.
+export async function* streamChat({ messages, model = config.brainxiex.model, signal, apiKey }) {
+  const res = await postChat({ model, messages, stream: true }, { signal, apiKey });
+  if (!res.body) throw Object.assign(new Error('Provider returned no stream body'), { status: 502 });
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let full = '';
+  let usage = null;
+  let quota = null;
+  let providerError = null;
+
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const events = buffer.split('\n\n');
+      buffer = events.pop();
+      for (const evt of events) {
+        for (const line of evt.split('\n')) {
+          if (!line.startsWith('data:')) continue;
+          const data = line.slice(5).trim();
+          if (!data || data === '[DONE]') continue;
+          let payload;
+          try { payload = JSON.parse(data); } catch { continue; }
+          if (payload?.error) { providerError = payload.error; continue; }
+          if (payload.usage) usage = payload.usage;
+          if (payload.apikey) quota = payload.apikey;
+          const delta =
+            payload?.choices?.[0]?.delta?.content ??
+            payload?.choices?.[0]?.message?.content ??
+            (payload?.done ? extractContent(payload) : '');
+          if (delta) {
+            // Provider sends whole answer per event; emit only the new suffix.
+            const fresh = full && delta.startsWith(full) ? delta.slice(full.length) : (!full ? delta : '');
+            if (fresh) { full += fresh; yield { type: 'delta', text: fresh }; }
+            else if (!full) { full = delta; yield { type: 'delta', text: delta }; }
+          }
+        }
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  if (providerError && !full) {
+    throw Object.assign(new Error(`Provider error: ${JSON.stringify(providerError).slice(0, 300)}`), { status: 502 });
+  }
+  yield { type: 'done', content: full, usage, quota };
+}

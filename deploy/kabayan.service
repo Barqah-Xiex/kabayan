@@ -1,0 +1,15 @@
+[Unit]
+Description=KABAYAN AI Agent Server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/root/kabayan
+ExecStart=/usr/local/bin/node server/index.js
+Restart=always
+RestartSec=3
+# .env is loaded by the app itself from the working directory
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#050b1c" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="KABAYAN" />
+    <title>KABAYAN - AI Agent</title>
+    <meta name="description" content="KABAYAN - Autonomous AI Agent by Brainxiex Development. Think Clever. Find A Way." />
+  </head>
+  <body>
+    <div id="splash" style="position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;background:#050b1c;color:#6b9bff;font-family:system-ui,sans-serif;z-index:9999">
+      <img src="/icons/icon-192.png" alt="KABAYAN" width="96" height="96" style="border-radius:22px;animation:kx-pulse 1.6s ease-in-out infinite" />
+      <div style="font-size:22px;font-weight:700;letter-spacing:2px">KABAYAN</div>
+      <div style="width:28px;height:28px;border:3px solid #1a2b52;border-top-color:#6b9bff;border-radius:50%;animation:kx-spin .8s linear infinite"></div>
+      <style>@keyframes kx-spin{to{transform:rotate(360deg)}}@keyframes kx-pulse{0%,100%{transform:scale(1);opacity:1}50%{transform:scale(1.06);opacity:.85}}</style>
+    </div>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

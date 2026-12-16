@@ -1,0 +1,53 @@
+name: desktop-build
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Build client
+        working-directory: client
+        run: |
+          npm ci
+          npm run build
+
+      - name: Install desktop deps
+        working-directory: build/desktop
+        run: npm ci
+
+      # electron-builder packages ../../.env as an extraResource; CI has no
+      # real .env, so create an empty one (app then runs unconfigured).
+      - name: Ensure .env exists
+        run: touch .env
+
+      - name: Build
+        working-directory: build/desktop
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: npx electron-builder --publish never
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: kabayan-${{ matrix.os }}
+          path: |
+            build/desktop/dist/*.AppImage
+            build/desktop/dist/*.deb
+            build/desktop/dist/*.exe
+            build/desktop/dist/*.dmg
+            build/desktop/dist/*.zip
+          if-no-files-found: ignore
