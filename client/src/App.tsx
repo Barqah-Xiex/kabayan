@@ -1,12 +1,14 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type ChangeEvent, type ReactNode } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
+import rehypeHighlight from 'rehype-highlight'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import '@xterm/xterm/css/xterm.css'
 import {
-  api, streamChat, getToken, setToken,
-  type User, type Conversation, type ChatMessage, type Memory, type ModelInfo, type FileEditEvent, type CommandEvent,
+  api, streamChat, getToken, setToken, uploadFile,
+  type User, type Conversation, type ChatMessage, type Memory, type ModelInfo, type FileEditEvent, type CommandEvent, type CustomProvider,
+  type Attachment,
   type McpServerInfo, type CustomToolInfo, type ToolInfo,
 } from './api'
 
@@ -79,7 +81,7 @@ function DeskShell({ children }: { children: ReactNode }) {
 function Markdown({ text }: { text: string }) {
   return (
     <div className="md-body">
-      <ReactMarkdown remarkPlugins={[remarkGfm]}>{text}</ReactMarkdown>
+      <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeHighlight]}>{text}</ReactMarkdown>
     </div>
   )
 }
@@ -255,6 +257,7 @@ function Sidebar(props: {
   onOpenTerminal: () => void
   onOpenDebug: () => void
   onOpenPersona: () => void
+  onOpenProviders: () => void
   onOpenProject: () => void
   onOpenIntegrations: () => void
   onOpenSkills: () => void
@@ -263,10 +266,31 @@ function Sidebar(props: {
   onOpenProfile: () => void
   disabledTools: string[]
   onToggleTool: (name: string) => void
+  onPurged: () => void
   open: boolean
   onClose: () => void
 }) {
   const [memText, setMemText] = useState('')
+  const [menuOpen, setMenuOpen] = useState(false)
+  const [histAge, setHistAge] = useState('30')
+  const [histUnit, setHistUnit] = useState('86400')
+  const [histBusy, setHistBusy] = useState(false)
+  const [histMsg, setHistMsg] = useState('')
+  const HIST_UNITS: [string, string][] = [['1', 'detik'], ['60', 'menit'], ['3600', 'jam'], ['86400', 'hari'], ['604800', 'minggu'], ['2592000', 'bulan'], ['31536000', 'tahun']]
+  const purgeHistory = async () => {
+    const n = Number(histAge)
+    if (!n || n <= 0) { setHistMsg('Umur tidak valid'); return }
+    const secs = n * Number(histUnit)
+    const unitLabel = HIST_UNITS.find(([v]) => v === histUnit)?.[1] || ''
+    if (!window.confirm(`Hapus semua percakapan yang aktivitas terakhirnya lebih dari ${histAge} ${unitLabel}? Tindakan ini permanen.`)) return
+    setHistBusy(true); setHistMsg('')
+    try {
+      const r = await api.purgeConversations(secs)
+      setHistMsg(`${r.deleted} percakapan dihapus`)
+      props.onPurged()
+    } catch (e: any) { setHistMsg(e.message) }
+    finally { setHistBusy(false) }
+  }
   const [usage, setUsage] = useState<{ requests?: number; totalTokens?: number; limit?: { remaining?: number } } | null>(null)
   const [upd, setUpd] = useState<{ stage: string; percent: number } | null>(null)
   useEffect(() => {
@@ -311,7 +335,7 @@ function Sidebar(props: {
                   onClick={() => props.onSelect(c.id)}>
                   {c.title}
                 </button>
-                <button className="kx-btn kx-btn-ghost kx-btn-xs opacity-0 group-hover:opacity-100 kx-btn-icon"
+                <button className="kx-btn kx-btn-ghost kx-btn-xs opacity-60 group-hover:opacity-100 kx-btn-icon"
                   onClick={() => props.onDelete(c.id)} aria-label="Delete conversation">✕</button>
               </li>
             ))}
@@ -329,7 +353,7 @@ function Sidebar(props: {
               {props.memories.map(m => (
                 <li key={m.id} className="group flex items-start rounded-lg px-2 py-1.5 hover:bg-base-200">
                   <span className="flex-1 text-xs leading-snug">{m.content}</span>
-                  <button className="kx-btn kx-btn-ghost kx-btn-xs opacity-0 group-hover:opacity-100 kx-btn-icon"
+                  <button className="kx-btn kx-btn-ghost kx-btn-xs opacity-60 group-hover:opacity-100 kx-btn-icon"
                     onClick={() => props.onDeleteMemory(m.id)} aria-label="Delete memory">✕</button>
                 </li>
               ))}
@@ -346,7 +370,22 @@ function Sidebar(props: {
         </div>
 
         <div className="px-2 pb-2">
-          <div className="grid grid-cols-2 gap-1 mb-2">
+          <button className="kx-btn kx-btn-primary w-full" onClick={() => setMenuOpen(true)}>
+            <MenuIcon><path d="M4 6h16"/><path d="M4 12h16"/><path d="M4 18h16"/></MenuIcon>
+            Options
+          </button>
+        </div>
+        {menuOpen && (
+          <>
+            <div className="fixed inset-0 bg-black/40 z-40 lg:hidden" onClick={() => setMenuOpen(false)} />
+            <div className="fixed inset-y-0 right-0 z-50 w-72 bg-base-100 border-l border-base-300 flex flex-col shadow-2xl">
+              <div className="flex items-center gap-2 px-3 h-12 border-b border-base-300 shrink-0">
+                <span className="font-bold text-sm tracking-wide text-secondary">OPTIONS</span>
+                <div className="flex-1" />
+                <button className="kx-btn kx-btn-ghost kx-btn-sm" onClick={() => setMenuOpen(false)}>✕</button>
+              </div>
+              <div className="flex-1 overflow-y-auto p-3">
+                <div className="grid grid-cols-2 gap-1" onClick={e => { if ((e.target as HTMLElement).closest('button')) setMenuOpen(false) }}>
             <button className="kx-btn kx-btn-ghost kx-btn-sm !justify-start" onClick={props.onOpenTerminal}>
               <MenuIcon><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m6 9 3 3-3 3"/><path d="M12 15h6"/></MenuIcon>Terminal
             </button>
@@ -355,6 +394,9 @@ function Sidebar(props: {
             </button>
             <button className="kx-btn kx-btn-ghost kx-btn-sm !justify-start" onClick={props.onOpenPersona}>
               <MenuIcon><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></MenuIcon>Persona
+            </button>
+            <button className="kx-btn kx-btn-ghost kx-btn-sm !justify-start" onClick={props.onOpenProviders}>
+              <MenuIcon><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><path d="M6 6h.01"/><path d="M6 18h.01"/></MenuIcon>Providers
             </button>
             <button className="kx-btn kx-btn-ghost kx-btn-sm !justify-start" onClick={props.onOpenProject}>
               <MenuIcon><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></MenuIcon>Project
@@ -370,6 +412,9 @@ function Sidebar(props: {
             </button>
             <button className="kx-btn kx-btn-ghost kx-btn-sm !justify-start" onClick={props.onOpenGuild}>
               <MenuIcon><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></MenuIcon>Guild
+            </button>
+            <button className="kx-btn kx-btn-ghost kx-btn-sm !justify-start" onClick={props.onOpenProfile}>
+              <MenuIcon><path d="m15.5 7.5 3 3L22 7l-3-3"/><path d="m21 2-9.6 9.6"/><circle cx="7.5" cy="15.5" r="5.5"/></MenuIcon>API Key
             </button>
             {(window as any).KabayanAndroid && (
               <button className="kx-btn kx-btn-ghost kx-btn-sm !justify-start"
@@ -389,9 +434,31 @@ function Sidebar(props: {
                 <MenuIcon><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/></MenuIcon>Check update
               </button>
             )}
-          </div>
-
-        </div>
+              </div>
+              <div className="mt-3 border-t border-base-300 pt-3">
+                <p className="text-[11px] font-semibold opacity-60 mb-2">HAPUS RIWAYAT</p>
+                <p className="text-[10px] opacity-50 mb-1.5">Hapus chat yang tidak aktif lebih dari:</p>
+                <div className="flex gap-1.5">
+                  <input type="number" min={1} className="kx-field !py-1 text-xs w-[30%] min-w-0" placeholder="30"
+                    value={histAge} onChange={e => setHistAge(e.target.value)} />
+                  <select className="kx-field !py-1 text-xs w-[50%] min-w-0" value={histUnit} onChange={e => setHistUnit(e.target.value)}>
+                    {HIST_UNITS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+                  </select>
+                  <button className="kx-btn kx-btn-danger-solid kx-btn-xs w-[20%] min-w-0 justify-center" onClick={purgeHistory} disabled={histBusy} title="Hapus riwayat">
+                    {histBusy ? '…' : (
+                      <svg className="w-3.5 h-3.5 shrink-0 text-white" viewBox="0 0 24 24" fill="none"
+                        stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M10 11v6"/><path d="M14 11v6"/>
+                      </svg>
+                    )}
+                  </button>
+                </div>
+                {histMsg && <div className="text-[10px] mt-1.5 opacity-60">{histMsg}</div>}
+              </div>
+              </div>
+            </div>
+          </>
+        )}
 
         <div className="px-3 pt-2">
           <button className="w-full text-left rounded-lg border border-base-300 bg-base-200/50 p-2.5 hover:bg-base-200 transition-colors"
@@ -533,6 +600,7 @@ type LiveSeg =
   | { kind: 'command'; c: CommandEvent }
   | { kind: 'file'; f: FileEditEvent }
 interface LiveMsg extends ChatMessage { streaming?: boolean; tools?: ToolEvent[]; files?: FileEditEvent[]; commands?: CommandEvent[]; needsContinue?: boolean; stopped?: boolean; segments?: LiveSeg[]; _cid?: string }
+interface QueueItem { text: string; files: Attachment[] }
 
 // Short human-readable detail for a tool call's args (like Copilot's activity line)
 function toolDetail(t: ToolEvent): string {
@@ -923,9 +991,123 @@ function TerminalPanel({ open, onClose, command, onCommandSent }: { open: boolea
 }
 
 // ---------- Settings (persona / system prompt) ----------
+// ---------- Custom OpenAI-compatible providers ----------
+function ProvidersModal({ open, onClose, onChanged }: {
+  open: boolean; onClose: () => void; onChanged?: () => void
+}) {
+  const [providers, setProviders] = useState<CustomProvider[]>([])
+  const [loaded, setLoaded] = useState(false)
+  const [adding, setAdding] = useState(false)
+  const [form, setForm] = useState({ name: '', baseUrl: '', apiKey: '', models: '' })
+  const [msg, setMsg] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  useEffect(() => {
+    if (!open) return
+    setLoaded(false); setMsg(''); setAdding(false)
+    api.getSettings()
+      .then(r => { setProviders(r.settings.customProviders || []); setLoaded(true) })
+      .catch(() => setLoaded(true))
+  }, [open])
+
+  const slug = (s: string) => s.toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 32)
+  const persist = async (next: CustomProvider[]) => {
+    await api.saveSettings({ customProviders: next })
+    setProviders(next)
+    onChanged?.()
+  }
+
+  const test = async () => {
+    setBusy(true); setMsg('')
+    try {
+      const r = await api.testProvider({ baseUrl: form.baseUrl.trim(), apiKey: form.apiKey.trim() || undefined })
+      setMsg(r.models.length ? `${r.models.length} model ditemukan: ${r.models.slice(0, 5).join(', ')}${r.models.length > 5 ? '…' : ''}` : 'Endpoint OK, tapi tidak ada model yang terdaftar - isi manual di field models.')
+    } catch (e: any) { setMsg(e.message) }
+    finally { setBusy(false) }
+  }
+
+  const add = async () => {
+    const id = slug(form.name) || slug(form.baseUrl)
+    if (!id || providers.some(p => p.id === id)) { setMsg('Provider id kosong atau sudah dipakai'); return }
+    if (!/^https?:\/\//i.test(form.baseUrl.trim())) { setMsg('baseUrl harus diawali http:// atau https://'); return }
+    setBusy(true); setMsg('')
+    try {
+      await persist([...providers, {
+        id,
+        name: form.name.trim() || id,
+        baseUrl: form.baseUrl.trim().replace(/\/+$/, ''),
+        apiKey: form.apiKey.trim(),
+        models: form.models.split(',').map(s => s.trim()).filter(Boolean),
+      }])
+      setAdding(false); setForm({ name: '', baseUrl: '', apiKey: '', models: '' })
+    } catch (e: any) { setMsg(e.message) }
+    finally { setBusy(false) }
+  }
+
+  const remove = async (id: string) => {
+    setBusy(true); setMsg('')
+    try { await persist(providers.filter(p => p.id !== id)) }
+    catch (e: any) { setMsg(e.message) }
+    finally { setBusy(false) }
+  }
+
+  if (!open) return null
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onClick={onClose}>
+      <div className="w-full max-w-lg rounded-2xl border border-base-300 bg-base-100 shadow-2xl p-5 max-h-[85vh] overflow-y-auto" onClick={e => e.stopPropagation()}>
+        <div className="flex items-center mb-1">
+          <h2 className="font-bold text-secondary">AI Providers</h2>
+          <span className="text-[10px] opacity-40 ml-2">custom OpenAI-compatible endpoints</span>
+          <div className="flex-1" />
+          <button className="kx-btn kx-btn-ghost kx-btn-sm" onClick={onClose}>✕</button>
+        </div>
+        <p className="text-[11px] opacity-50 mb-3 leading-snug">
+          Tambahkan provider OpenAI-compatible lain (OpenRouter, Groq, LM Studio, Ollama, dll).
+          Model dari provider ini muncul di model picker sebagai <span className="font-mono">model · NamaProvider</span>.
+        </p>
+        {!loaded && <div className="flex justify-center py-6"><span className="loading loading-spinner text-secondary" /></div>}
+        {loaded && (
+          <>
+            <div className="flex items-center mb-2">
+              <span className="text-xs font-bold opacity-80">CUSTOM PROVIDERS</span>
+              <span className="text-[10px] opacity-40 ml-2">endpoint + API key opsional</span>
+              <div className="flex-1" />
+              <button type="button" className="kx-btn kx-btn-ghost kx-btn-xs" onClick={() => setAdding(a => !a)}>{adding ? 'Batal' : '+ Tambah'}</button>
+            </div>
+            {providers.length === 0 && !adding && <div className="text-[11px] opacity-40 mb-1">Belum ada - tambahkan endpoint OpenAI-compatible.</div>}
+            {providers.map(p => (
+              <div key={p.id} className="group flex items-center gap-2 rounded-lg bg-base-200/60 px-2.5 py-1.5 mb-1 text-xs">
+                <span className="font-semibold shrink-0">{p.name}</span>
+                <span className="flex-1 truncate opacity-50 font-mono">{p.baseUrl}</span>
+                <span className="opacity-40 shrink-0">{p.models?.length ? `${p.models.length} model` : 'auto /models'}</span>
+                <button type="button" className="kx-btn kx-btn-ghost kx-btn-xs opacity-60 group-hover:opacity-100 text-error" onClick={() => remove(p.id)} disabled={busy}>✕</button>
+              </div>
+            ))}
+            {adding && (
+              <div className="rounded-lg border border-base-300 bg-base-200/40 p-2.5 mt-1 space-y-1.5">
+                <input className="kx-field !py-1 text-xs w-full" placeholder="Nama (mis. OpenRouter)" value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))} />
+                <input className="kx-field !py-1 text-xs w-full font-mono" placeholder="Base URL (mis. https://openrouter.ai/api/v1)" value={form.baseUrl} onChange={e => setForm(f => ({ ...f, baseUrl: e.target.value }))} />
+                <input className="kx-field !py-1 text-xs w-full font-mono" type="password" placeholder="API key (opsional - kosongkan untuk server lokal)" value={form.apiKey} onChange={e => setForm(f => ({ ...f, apiKey: e.target.value }))} />
+                <input className="kx-field !py-1 text-xs w-full font-mono" placeholder="Models (opsional, koma - kosongkan = auto GET /models)" value={form.models} onChange={e => setForm(f => ({ ...f, models: e.target.value }))} />
+                <div className="flex items-center gap-2 pt-0.5">
+                  <button type="button" className="kx-btn kx-btn-dark kx-btn-xs" onClick={test} disabled={busy || !form.baseUrl.trim()}>{busy ? '…' : 'Test'}</button>
+                  <button type="button" className="kx-btn kx-btn-primary kx-btn-xs" onClick={add} disabled={busy}>Simpan Provider</button>
+                  {msg && <span className="text-[10px] opacity-60 truncate flex-1">{msg}</span>}
+                </div>
+              </div>
+            )}
+            {!adding && msg && <div className="text-[10px] text-error mt-1">{msg}</div>}
+          </>
+        )}
+      </div>
+    </div>
+  )
+}
+
 function SettingsModal({ open, onClose }: { open: boolean; onClose: () => void }) {
   const [prompt, setPrompt] = useState('')
   const [maxIter, setMaxIter] = useState('')
+  const [defaultPrompt, setDefaultPrompt] = useState('')
   const [loaded, setLoaded] = useState(false)
   const [busy, setBusy] = useState(false)
   const [saved, setSaved] = useState(false)
@@ -938,6 +1120,7 @@ function SettingsModal({ open, onClose }: { open: boolean; onClose: () => void }
       .then(r => {
         setPrompt(r.settings.customPrompt || '')
         setMaxIter(r.settings.maxIterations ? String(r.settings.maxIterations) : '')
+        setDefaultPrompt(r.defaultSystemPrompt || '')
         setLoaded(true)
       })
       .catch(e => setError(e.message))
@@ -966,9 +1149,8 @@ function SettingsModal({ open, onClose }: { open: boolean; onClose: () => void }
           <button className="kx-btn kx-btn-ghost kx-btn-sm" onClick={onClose}>✕</button>
         </div>
         <p className="text-xs opacity-60 mb-2 leading-snug">
-          Instruksi tambahan yang disuntikkan ke system prompt KABAYAN untuk akunmu -
-          misalnya persona, gaya bahasa, aturan khusus. Maks 8000 karakter.
-          Kosongkan untuk kembali ke default.
+          System prompt yang dipakai AI untuk akunmu - kosongkan untuk tanpa system prompt sama sekali.
+          Pakai <b>Generate bawaan</b> untuk mengisi prompt default KABAYAN, lalu edit sesukamu. Maks 8000 karakter.
         </p>
         {!loaded && !error && <div className="flex justify-center py-6"><span className="loading loading-spinner text-secondary" /></div>}
         {loaded && (
@@ -995,6 +1177,11 @@ function SettingsModal({ open, onClose }: { open: boolean; onClose: () => void }
               <button className="kx-btn kx-btn-primary kx-btn-sm" onClick={save} disabled={busy}>
                 {busy ? '…' : 'Save'}
               </button>
+              {defaultPrompt && prompt !== defaultPrompt && (
+                <button className="kx-btn kx-btn-dark kx-btn-sm" onClick={() => setPrompt(defaultPrompt)}>
+                  Generate bawaan
+                </button>
+              )}
               {prompt && (
                 <button className="kx-btn kx-btn-ghost kx-btn-sm" onClick={() => setPrompt('')}>
                   Clear
@@ -1024,6 +1211,17 @@ function ProjectModal({ open, onClose }: { open: boolean; onClose: () => void })
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [saved, setSaved] = useState(false)
+  const [mkdirOpen, setMkdirOpen] = useState(false)
+  const [mkdirName, setMkdirName] = useState('')
+  const [pwdOk, setPwdOk] = useState(false)
+
+  const usePwd = () => {
+    const p = cwd || cur
+    if (!p) return
+    setManual(p)
+    setPwdOk(true)
+    setTimeout(() => setPwdOk(false), 1200)
+  }
 
   const load = useCallback(async (p: string) => {
     setBusy(true); setError('')
@@ -1052,6 +1250,20 @@ function ProjectModal({ open, onClose }: { open: boolean; onClose: () => void })
   }, [open, load])
 
   const join = (d: string) => (cur === '/' ? `/${d}` : `${cur}/${d}`)
+
+  const mkdir = async () => {
+    const name = mkdirName.trim()
+    if (!name) return
+    setBusy(true); setError('')
+    try {
+      const r = await api.mkdirFs({ path: cur, name })
+      setMkdirName(''); setMkdirOpen(false)
+      // Navigate into the created folder's parent so it shows up in the list
+      const parent = r.path.slice(0, r.path.lastIndexOf('/')) || '/'
+      await load(parent)
+    } catch (e: any) { setError(e.message) }
+    finally { setBusy(false) }
+  }
 
   const select = async (p: string | null) => {
     setBusy(true); setError(''); setSaved(false)
@@ -1084,23 +1296,40 @@ function ProjectModal({ open, onClose }: { open: boolean; onClose: () => void })
             </button>
           )}
         </div>
-        <div className="flex gap-2 mb-2">
-          <input className="kx-field flex-1 font-mono text-xs" placeholder="/absolute/path"
-            value={manual} onChange={e => setManual(e.target.value)}
-            onKeyDown={e => { if (e.key === 'Enter' && manual.trim()) load(manual.trim()) }} />
-          <button className="kx-btn kx-btn-dark kx-btn-sm" onClick={() => manual.trim() && load(manual.trim())} disabled={busy}>Go</button>
-        </div>
         {roots.length > 0 && (
-          <div className="flex flex-wrap gap-1.5 mb-2">
+          <div className="flex gap-1.5 mb-2 overflow-x-auto pb-0.5">
             {roots.map(r => (
               <button key={r.path}
-                className={`kx-btn kx-btn-sm ${cur === r.path ? 'kx-btn-dark' : 'kx-btn-ghost'}`}
+                className={`kx-btn kx-btn-sm shrink-0 ${cur === r.path ? 'kx-btn-dark' : 'kx-btn-ghost'}`}
                 onClick={() => load(r.path)}>
                 {r.label}
               </button>
             ))}
           </div>
         )}
+        <div className="flex gap-2 mb-2">
+          <input className="kx-field flex-1 font-mono text-xs" placeholder="/absolute/path"
+            value={manual} onChange={e => setManual(e.target.value)}
+            onKeyDown={e => { if (e.key === 'Enter' && manual.trim()) load(manual.trim()) }} />
+          <button className="kx-btn kx-btn-dark kx-btn-sm" onClick={() => manual.trim() && load(manual.trim())} disabled={busy}>Go</button>
+          <button className="kx-btn kx-btn-ghost kx-btn-sm shrink-0" onClick={usePwd} title="Isi input dengan path saat ini (pwd)">
+            {pwdOk ? '✓' : 'pwd'}
+          </button>
+        </div>
+        <div className="flex items-center gap-2 mb-2">
+          <button className="kx-btn kx-btn-dark kx-btn-xs" onClick={() => setMkdirOpen(o => !o)}>
+            {mkdirOpen ? 'Batal' : '+ Folder'}
+          </button>
+          {mkdirOpen && (
+            <>
+              <input className="kx-field flex-1 font-mono text-xs" placeholder="nama folder (boleh pakai / untuk subfolder, mis. project/DDOS)"
+                value={mkdirName} autoFocus
+                onChange={e => setMkdirName(e.target.value)}
+                onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); mkdir() } }} />
+              <button className="kx-btn kx-btn-dark kx-btn-xs" onClick={mkdir} disabled={busy || !mkdirName.trim()}>Create</button>
+            </>
+          )}
+        </div>
         <div className="rounded-lg border border-base-300 bg-base-200/50 flex-1 overflow-y-auto min-h-40 max-h-64 font-mono text-xs">
           {busy && <div className="p-3 text-white/40">loading…</div>}
           {!busy && (
@@ -1767,7 +1996,11 @@ export default function App() {
   const [sidebarOpen, setSidebarOpen] = useState(() => typeof window !== 'undefined' && window.innerWidth >= 1024)
   const [apikey, setApikey] = useState<{ hasKey: boolean; source: string | null } | null>(null)
   const [models, setModels] = useState<ModelInfo[]>([])
-  const [modelChoice, setModelChoice] = useState<string>('')
+  const [modelChoice, setModelChoiceState] = useState<string>(() => localStorage.getItem('kabayan:model') || '')
+  const setModelChoice = (m: string) => {
+    setModelChoiceState(m)
+    try { localStorage.setItem('kabayan:model', m) } catch {}
+  }
   const [thinkOn, setThinkOn] = useState(false)
   const [toolInfo, setToolInfo] = useState<{ tools: { name: string; description: string }[]; skills: { name: string; description: string }[] }>({ tools: [], skills: [] })
   const [debugOpen, setDebugOpen] = useState(false)
@@ -1775,6 +2008,7 @@ export default function App() {
   const [termCommand, setTermCommand] = useState('')
   const [termNonce, setTermNonce] = useState(0)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [providersOpen, setProvidersOpen] = useState(false)
   const [projectOpen, setProjectOpen] = useState(false)
   const [integrationsOpen, setIntegrationsOpen] = useState(false)
   const [skillsOpen, setSkillsOpen] = useState(false)
@@ -1788,12 +2022,15 @@ export default function App() {
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const activeIdRef = useRef<string | null>(null)
   activeIdRef.current = activeId
-  const [queue, setQueue] = useState<string[]>([])
+  const [queue, setQueue] = useState<QueueItem[]>([])
   const [queueEdit, setQueueEdit] = useState<number | null>(null)
   const [queueEditText, setQueueEditText] = useState('')
-  const queueRef = useRef<string[]>([])
+  const queueRef = useRef<QueueItem[]>([])
   const sendingRef = useRef(false)
   const abortRef = useRef<AbortController | null>(null)
+  const [attachments, setAttachments] = useState<Attachment[]>([])
+  const [attBusy, setAttBusy] = useState(0)
+  const fileRef = useRef<HTMLInputElement>(null)
 
   const refreshConversations = useCallback(async () => {
     try { setConversations((await api.listConversations()).conversations) } catch {}
@@ -1841,8 +2078,8 @@ export default function App() {
   const selectedBase = (modelChoice || convModel).replace(/-think$/, '')
 
   const loadConversation = async (id: string) => {
-    setActiveId(id); setSidebarOpen(false); setModelChoice('')
-    queueRef.current = []; setQueue([]); setQueueEdit(null)
+    setActiveId(id); setSidebarOpen(false); setModelChoiceState('')
+    queueRef.current = []; setQueue([]); setQueueEdit(null); setAttachments([])
     try {
       const { messages: msgs } = await api.listMessages(id)
       setMessages(msgs.filter(m => m.role !== 'tool').map(m => ({ ...m })))
@@ -1852,8 +2089,8 @@ export default function App() {
   }
 
   const newChat = () => {
-    setActiveId(null); setMessages([]); setSidebarOpen(false); setModelChoice(''); setThinkOn(false)
-    queueRef.current = []; setQueue([]); setQueueEdit(null)
+    setActiveId(null); setMessages([]); setSidebarOpen(false); setThinkOn(false)
+    queueRef.current = []; setQueue([]); setQueueEdit(null); setAttachments([])
   }
 
   const deleteConversation = async (id: string) => {
@@ -1882,25 +2119,54 @@ export default function App() {
     if (el && input === '') el.style.height = 'auto'
   }, [input])
 
-  const send = async (textOverride?: string) => {
-    const text = (textOverride ?? input).trim()
-    if (!text) return
+  const attachLines = (files: Attachment[]) =>
+    files.map(f => `[Lampiran: ${f.path} - ${f.name} (${f.mime}, ${Math.max(1, Math.round(f.size / 1024))}KB)${f.url ? ` - ${f.url}` : ''}]`)
+
+  const pickFiles = async (e: ChangeEvent<HTMLInputElement>) => {
+    const list = Array.from(e.target.files || [])
+    e.target.value = ''
+    for (const f of list) {
+      setAttBusy(b => b + 1)
+      try { const a = await uploadFile(f); setAttachments(prev => [...prev, a]) }
+      catch (err: any) { dbg('error', `Upload ${f.name}: ${err.message}`) }
+      finally { setAttBusy(b => b - 1) }
+    }
+  }
+
+  const send = async (textOverride?: string, filesOverride?: Attachment[]) => {
+    let text = (textOverride ?? input).trim()
+    let files = filesOverride ?? attachments
+    // Oversized pastes become a file attachment instead of hitting the
+    // server's message-length limit.
+    if (text.length > 19000) {
+      try {
+        const f = new File([text], `pesan-${Date.now()}.txt`, { type: 'text/plain' })
+        files = [...files, await uploadFile(f)]
+        text = 'Pesan panjang disimpan sebagai file terlampir.'
+      } catch { /* fall through - server has a fallback too */ }
+    }
+    if (!text && !files.length) return
     if (sendingRef.current) {
       if (textOverride === undefined) {
         setInput('')
-        queueRef.current = [...queueRef.current, text]
+        setAttachments([])
+        queueRef.current = [...queueRef.current, { text, files }]
         setQueue(queueRef.current)
       }
       return
     }
-    if (textOverride === undefined) setInput('')
+    if (textOverride === undefined) { setInput(''); setAttachments([]) }
     sendingRef.current = true
     setSending(true)
     abortRef.current = new AbortController()
 
+    // Mirror the server-side format so the bubble matches stored history.
+    const lines = attachLines(files)
+    const displayText = text && lines.length ? `${text}\n\n${lines.join('\n')}` : (text || lines.join('\n'))
+
     const liveId = `live_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
     const live: LiveMsg = { role: 'assistant', content: '', streaming: true, tools: [], _cid: liveId }
-    setMessages(prev => [...prev.map(m => m.needsContinue ? { ...m, needsContinue: false } : m), { role: 'user', content: text }, live])
+    setMessages(prev => [...prev.map(m => m.needsContinue ? { ...m, needsContinue: false } : m), { role: 'user', content: displayText }, live])
 
     // Match by stable client id - object identity breaks after the first
     // update because setMessages stores the fn() result, not `live` itself.
@@ -1910,6 +2176,7 @@ export default function App() {
     // -think suffix only exists on Brainxiex models; ignore for other providers
     const canThink = !!selectedBase && (!selectedBase.includes(':') || selectedBase.startsWith('brainxiex:'))
     const effectiveModel = selectedBase ? ((thinkOn && canThink) ? `${selectedBase}-think` : selectedBase) : undefined
+    if (selectedBase) { try { localStorage.setItem('kabayan:model', selectedBase) } catch {} }
     dbg('request', `"${text.slice(0, 120)}${text.length > 120 ? '…' : ''}"`, { model: effectiveModel || 'default', conversationId: activeIdRef.current })
     try {
       await streamChat(text, activeIdRef.current, {
@@ -1977,7 +2244,7 @@ export default function App() {
           })
           dbg('error', msg)
         },
-      }, effectiveModel, abortRef.current?.signal)
+      }, effectiveModel, abortRef.current?.signal, files.length ? files : undefined)
     } catch (err: any) {
       const aborted = err?.name === 'AbortError'
       updateLive(m => ({ ...m, streaming: false, stopped: aborted || undefined, content: m.content || (aborted ? '' : `⚠ ${err.message}`) }))
@@ -1991,7 +2258,7 @@ export default function App() {
       if (next !== undefined) {
         queueRef.current = queueRef.current.slice(1)
         setQueue(queueRef.current)
-        void send(next)
+        void send(next.text, next.files)
       }
     }
   }
@@ -2011,16 +2278,16 @@ export default function App() {
   }
 
   const sendQueuedNow = (i: number) => {
-    const t = queueRef.current[i]
-    if (t === undefined || sendingRef.current) return
+    const item = queueRef.current[i]
+    if (!item || sendingRef.current) return
     removeQueue(i)
-    void send(t)
+    void send(item.text, item.files)
   }
 
   const saveQueueEdit = () => {
     if (queueEdit === null) return
     const t = queueEditText.trim()
-    if (t) { queueRef.current[queueEdit] = t; setQueue(queueRef.current) }
+    if (t) { queueRef.current[queueEdit] = { ...queueRef.current[queueEdit], text: t }; setQueue(queueRef.current) }
     setQueueEdit(null)
   }
 
@@ -2061,6 +2328,7 @@ export default function App() {
         onOpenTerminal={() => { setTermOpen(true); if (window.innerWidth < 1024) setSidebarOpen(false) }}
         onOpenDebug={() => { setDebugOpen(true); if (window.innerWidth < 1024) setSidebarOpen(false) }}
         onOpenPersona={() => { setSettingsOpen(true); if (window.innerWidth < 1024) setSidebarOpen(false) }}
+        onOpenProviders={() => { setProvidersOpen(true); if (window.innerWidth < 1024) setSidebarOpen(false) }}
         onOpenProject={() => { setProjectOpen(true); if (window.innerWidth < 1024) setSidebarOpen(false) }}
         onOpenIntegrations={() => { setIntegrationsOpen(true); if (window.innerWidth < 1024) setSidebarOpen(false) }}
         onOpenSkills={() => { setSkillsOpen(true); if (window.innerWidth < 1024) setSidebarOpen(false) }}
@@ -2074,7 +2342,8 @@ export default function App() {
             : [...disabledTools, name]
           setDisabledTools(next)
           try { await api.saveSettings({ disabledTools: next }) } catch { setDisabledTools(disabledTools) }
-        }} />
+        }}
+        onPurged={refreshConversations} />
 
       <main className="flex-1 flex flex-col min-w-0 bg-base-200">
         <header className="flex items-center gap-2 px-3 h-12 bg-base-100 border-b border-base-300">
@@ -2137,15 +2406,42 @@ export default function App() {
                   </div>
                 ) : (
                   <div key={i} className="group flex items-center gap-1 rounded-lg px-2 py-1 text-xs hover:bg-base-300/60">
-                    <span className="flex-1 truncate opacity-80">{q}</span>
-                    <button type="button" className="kx-btn kx-btn-ghost kx-btn-xs opacity-0 group-hover:opacity-100" title="Kirim sekarang" disabled={sending} onClick={() => sendQueuedNow(i)}>↑</button>
-                    <button type="button" className="kx-btn kx-btn-ghost kx-btn-xs opacity-0 group-hover:opacity-100" title="Edit prompt" onClick={() => { setQueueEdit(i); setQueueEditText(q) }}>✎</button>
-                    <button type="button" className="kx-btn kx-btn-ghost kx-btn-xs opacity-0 group-hover:opacity-100" title="Hapus dari queue" onClick={() => removeQueue(i)}>✕</button>
+                    <span className="flex-1 truncate opacity-80">
+                      {q.text || '(lampiran)'}{q.files.length ? ` 📎${q.files.length}` : ''}
+                    </span>
+                    <button type="button" className="kx-btn kx-btn-ghost kx-btn-xs opacity-60 group-hover:opacity-100" title="Kirim sekarang" disabled={sending} onClick={() => sendQueuedNow(i)}>↑</button>
+                    <button type="button" className="kx-btn kx-btn-ghost kx-btn-xs opacity-60 group-hover:opacity-100" title="Edit prompt" onClick={() => { setQueueEdit(i); setQueueEditText(q.text) }}>✎</button>
+                    <button type="button" className="kx-btn kx-btn-ghost kx-btn-xs opacity-60 group-hover:opacity-100" title="Hapus dari queue" onClick={() => removeQueue(i)}>✕</button>
                   </div>
                 ))}
               </div>
             )}
-            <div className="flex gap-2 items-center">
+            {(attachments.length > 0 || attBusy > 0) && (
+              <div className="flex flex-wrap gap-1.5 mb-2">
+                {attachments.map(a => (
+                  <span key={a.path} className="inline-flex items-center gap-1.5 rounded-full border border-base-300 bg-base-200 px-2.5 py-1 text-[11px]">
+                    {a.url && (
+                      <a href={a.url} target="_blank" rel="noreferrer" className="opacity-60 hover:opacity-100" title="Buka URL publik">
+                        <svg className="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+                      </a>
+                    )}
+                    <span className="max-w-40 truncate">{a.name}</span>
+                    <span className="opacity-50">{Math.max(1, Math.round(a.size / 1024))}KB</span>
+                    <button type="button" className="opacity-60 hover:opacity-100" title="Hapus lampiran"
+                      onClick={() => setAttachments(prev => prev.filter(x => x.path !== a.path))}>✕</button>
+                  </span>
+                ))}
+                {attBusy > 0 && <span className="inline-flex items-center rounded-full border border-base-300 bg-base-200 px-2.5 py-1 text-[11px] opacity-60">mengupload…</span>}
+              </div>
+            )}
+            <div className="flex gap-2 items-end">
+            <input ref={fileRef} type="file" multiple hidden onChange={pickFiles} />
+            <button type="button" className="kx-btn kx-btn-ghost kx-btn-icon shrink-0" title="Lampirkan file/gambar"
+              onClick={() => fileRef.current?.click()}>
+              <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/>
+              </svg>
+            </button>
             <textarea
               ref={inputRef}
               className="kx-field resize-none !rounded-xl"
@@ -2162,8 +2458,27 @@ export default function App() {
               onKeyDown={e => {
                 if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send() }
               }}
+              onPaste={e => {
+                const t = e.clipboardData.getData('text')
+                if (t.length <= 19000) return
+                e.preventDefault()
+                const pos = inputRef.current?.selectionStart ?? input.length
+                const f = new File([t], `pesan-${Date.now()}.txt`, { type: 'text/plain' })
+                setAttBusy(b => b + 1)
+                uploadFile(f)
+                  .then(a => {
+                    setAttachments(prev => [...prev, a])
+                    const link = `[${a.name}](${a.url || a.path})`
+                    setInput(cur => {
+                      const p = Math.min(pos, cur.length)
+                      return cur.slice(0, p) + link + cur.slice(p)
+                    })
+                  })
+                  .catch(err => dbg('error', `Upload paste: ${err.message}`))
+                  .finally(() => setAttBusy(b => b - 1))
+              }}
             />
-            <button className="kx-btn kx-btn-primary" onClick={() => send()} disabled={!input.trim()}>
+            <button className="kx-btn kx-btn-primary" onClick={() => send()} disabled={!input.trim() && attachments.length === 0}>
               {sending ? 'Queue' : 'Send'}
             </button>
             {sending && (
@@ -2203,6 +2518,7 @@ export default function App() {
         onClear={() => setDebugLog([])} />
       <TerminalPanel key={termNonce} open={termOpen} onClose={() => setTermOpen(false)} command={termCommand} onCommandSent={() => setTermCommand('')} />
       <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
+      <ProvidersModal open={providersOpen} onClose={() => setProvidersOpen(false)} onChanged={() => api.listModels().then(r => setModels(r.models)).catch(() => {})} />
       <ProjectModal open={projectOpen} onClose={() => setProjectOpen(false)} />
       <IntegrationsModal open={integrationsOpen} onClose={() => setIntegrationsOpen(false)} disabledTools={disabledTools} onToggleTool={async name => {
         const next = disabledTools.includes(name) ? disabledTools.filter(t => t !== name) : [...disabledTools, name]

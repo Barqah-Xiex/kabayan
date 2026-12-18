@@ -9,12 +9,14 @@ import { register, login, logout, userForToken, bearerToken, httpError } from '.
 import { startOAuth, handleCallback, oauthConfigured, tokenModeUrl, loginWithAccessToken, deviceStart, devicePoll } from './oauth.js';
 import { runAgent } from './agent/runtime.js';
 import { listTools } from './tools/registry.js';
-import { listProviders } from './providers/index.js';
+import { listProviders, getCustomProviders, validProviderId } from './providers/index.js';
+import { KABAYAN_SYSTEM } from './providers/brainxiex.js';
+import { createCompat } from './providers/openai.js';
 import { listSkills, getSkill, saveSkill, deleteSkill } from './skills/index.js';
 import './tools/builtin.js'; // register built-in tools
 import './tools/app.js'; // register app-control tools (settings, skills)
 import './tools/workspace.js'; // register workspace file tools
-import { projectDir } from './tools/workspace.js';
+import { projectDir, uploadDir } from './tools/workspace.js';
 import { loadSkills, registerSkillTools } from './skills/index.js';
 import { discoverProjectContext, getProjectSkill } from './skills/project.js';
 import { initMcp, listMcpServers, addMcpServer, removeMcpServer, reconnectMcpServer } from './mcp/index.js';
@@ -48,6 +50,48 @@ function readBody(req) {
     });
     req.on('error', reject);
   });
+}
+
+function readRawBody(req, limit) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks = [];
+    req.on('data', c => {
+      size += c.length;
+      if (size > limit) { reject(httpError(413, 'File too large')); req.destroy(); return; }
+      chunks.push(c);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('error', reject);
+  });
+}
+
+const UPLOAD_MAX = 15 * 1024 * 1024;
+async function handleUpload(req, res, userId) {
+  const rawName = decodeURIComponent(String(req.headers['x-file-name'] || 'file')).slice(0, 200) || 'file';
+  const name = rawName.replace(/[^\w.\- ()\[\]]/g, '_') || 'file';
+  const mime = String(req.headers['content-type'] || 'application/octet-stream').split(';')[0].trim();
+  const buf = await readRawBody(req, UPLOAD_MAX);
+  if (!buf.length) throw httpError(400, 'Empty file');
+  const dir = uploadDir(userId);
+  await fs.promises.mkdir(dir, { recursive: true });
+  const fname = `${Date.now()}-${name}`;
+  await fs.promises.writeFile(path.join(dir, fname), buf);
+  // Also publish via the shared Brainxiex uploader so the file gets a
+  // public URL the agent (and user) can reference or share.
+  let url = null;
+  if (buf.length <= 10 * 1024 * 1024) {
+    try {
+      const r = await fetch('https://upload.xiex.my.id/', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ file: { data: buf.toString('base64'), name } }),
+        signal: AbortSignal.timeout(30000),
+      });
+      if (r.ok) url = (await r.text()).trim() || null;
+    } catch { /* public URL is best-effort */ }
+  }
+  sendJson(res, 200, { path: `@uploads/${fname}`, name, size: buf.length, mime, url });
 }
 
 function sseStart(res) {
@@ -166,6 +210,15 @@ route('DELETE', '/api/conversations/:id', async (req, res, body, params, auth) =
   await store.deleteConversation(auth.user.id, params.id);
   sendJson(res, 200, { ok: true });
 });
+// Bulk-delete conversations idle longer than { seconds }
+route('POST', '/api/conversations/purge', async (req, res, body, params, auth) => {
+  const seconds = Number(body.seconds);
+  if (!Number.isFinite(seconds) || seconds <= 0) throw httpError(400, 'seconds must be a positive number');
+  const capped = Math.min(seconds, 100 * 365 * 86400);
+  const cutoff = new Date(Date.now() - capped * 1000).toISOString();
+  const deleted = await store.purgeConversations(auth.user.id, cutoff);
+  sendJson(res, 200, { deleted, cutoff });
+});
 route('GET', '/api/conversations/:id/messages', async (req, res, body, params, auth) => {
   await ownedConversation(auth.user.id, params.id);
   sendJson(res, 200, { messages: await store.listMessages(auth.user.id, params.id) });
@@ -173,17 +226,60 @@ route('GET', '/api/conversations/:id/messages', async (req, res, body, params, a
 
 // Chat: POST /api/chat { conversationId?, message } -> SSE agent run
 route('POST', '/api/chat', async (req, res, body, params, auth) => {
-  const text = String(body.message || '').trim();
-  if (!text) throw httpError(400, 'Message is required');
-  if (text.length > 20000) throw httpError(400, 'Message too long');
+  let text = String(body.message || '').trim();
+  const rawAttachments = Array.isArray(body.attachments) ? body.attachments.slice(0, 10) : [];
+  // Oversized messages are saved as a file in uploads/ and referenced as an
+  // attachment instead of being rejected.
+  if (text.length > 20000) {
+    const dir = uploadDir(auth.user.id);
+    await fs.promises.mkdir(dir, { recursive: true });
+    const fname = `paste-${Date.now()}.txt`;
+    await fs.promises.writeFile(path.join(dir, fname), text, 'utf8');
+    rawAttachments.unshift({ path: `@uploads/${fname}`, name: fname, mime: 'text/plain', size: Buffer.byteLength(text) });
+    text = 'Pesan panjang disimpan sebagai file terlampir.';
+  }
+  if (!text && !rawAttachments.length) throw httpError(400, 'Message is required');
   if (!rateLimit(`chat:${auth.user.id}`, 60, 60000)) throw httpError(429, 'Rate limit exceeded');
+
+  // Validate attachments and resolve them inside the user's project dir.
+  // Text files are referenced by path (agent reads them with tools); images
+  // are additionally inlined as vision parts for this turn.
+  const projectRoot = await projectDir(auth.user.id);
+  const attachLines = [];
+  const images = [];
+  for (const a of rawAttachments) {
+    const rel = String(a?.path || '');
+    if (!rel || rel.length > 500 || rel.includes('..') || rel.includes('\\') || rel.startsWith('/')) {
+      throw httpError(400, 'Invalid attachment path');
+    }
+    const abs = rel.startsWith('@uploads/')
+      ? path.resolve(uploadDir(auth.user.id), rel.slice('@uploads/'.length))
+      : path.resolve(projectRoot, rel);
+    const base = rel.startsWith('@uploads/') ? uploadDir(auth.user.id) : projectRoot;
+    if (!abs.startsWith(base + path.sep)) throw httpError(400, 'Invalid attachment path');
+    const st = await fs.promises.stat(abs).catch(() => null);
+    if (!st?.isFile()) throw httpError(400, `Attachment not found: ${rel}`);
+    const name = String(a?.name || path.basename(rel)).slice(0, 200);
+    const mime = String(a?.mime || 'application/octet-stream').slice(0, 100);
+    const attUrl = typeof a?.url === 'string' && /^https?:\/\//.test(a.url) ? a.url.slice(0, 1000) : null;
+    const kb = Math.max(1, Math.round(st.size / 1024));
+    attachLines.push(`[Lampiran: ${rel} - ${name} (${mime}, ${kb}KB)${attUrl ? ` - ${attUrl}` : ''}]`);
+    if (mime.startsWith('image/')) {
+      if (attUrl) images.push(attUrl);
+      else if (st.size <= 4 * 1024 * 1024) {
+        const b64 = (await fs.promises.readFile(abs)).toString('base64');
+        images.push(`data:${mime};base64,${b64}`);
+      }
+    }
+  }
+  const userText = text + (attachLines.length ? '\n\n' + attachLines.join('\n') : '');
 
   let convId = body.conversationId ? String(body.conversationId) : null;
   let conv = null;
   if (convId) {
     conv = await ownedConversation(auth.user.id, convId);
   } else {
-    conv = await store.createConversation(auth.user.id, { title: text.slice(0, 80) });
+    conv = await store.createConversation(auth.user.id, { title: (text || rawAttachments.map(a => a?.name).filter(Boolean).join(', ') || 'Lampiran').slice(0, 80) });
     convId = conv.id;
   }
   // Optional per-message model override ("provider:model" or bare model id)
@@ -203,7 +299,8 @@ route('POST', '/api/chat', async (req, res, body, params, auth) => {
     const finalText = await runAgent({
       userId: auth.user.id,
       conversationId: convId,
-      userText: text,
+      userText,
+      images,
       model,
       signal: ctrl.signal,
       onEvent: (e) => {
@@ -317,6 +414,7 @@ route('GET', '/api/settings', async (req, res, body, params, auth) => {
   sendJson(res, 200, {
     settings: await store.getUserSettings(auth.user.id),
     cwd: await projectDir(auth.user.id),
+    defaultSystemPrompt: KABAYAN_SYSTEM,
   });
 });
 route('PUT', '/api/settings', async (req, res, body, params, auth) => {
@@ -347,6 +445,29 @@ route('PUT', '/api/settings', async (req, res, body, params, auth) => {
     } else {
       patch.maxIterations = Math.min(Math.floor(n), 100);
     }
+  }
+  if (body.customProviders !== undefined) {
+    if (!Array.isArray(body.customProviders)) throw httpError(400, 'customProviders must be an array');
+    const seen = new Set();
+    const out = [];
+    for (const raw of body.customProviders.slice(0, 10)) {
+      const id = String(raw?.id || '').trim().toLowerCase();
+      if (!validProviderId(id) || seen.has(id)) continue;
+      const baseUrl = String(raw?.baseUrl || '').trim().slice(0, 300);
+      if (!/^https?:\/\//i.test(baseUrl)) throw httpError(400, `Provider "${id}" needs a valid http(s) baseUrl`);
+      const models = Array.isArray(raw?.models)
+        ? raw.models.map(m => String(m).trim()).filter(Boolean).slice(0, 100)
+        : [];
+      out.push({
+        id,
+        name: String(raw?.name || id).trim().slice(0, 60) || id,
+        baseUrl: baseUrl.replace(/\/+$/, ''),
+        apiKey: String(raw?.apiKey || '').trim().slice(0, 300), // optional
+        models,
+      });
+      seen.add(id);
+    }
+    patch.customProviders = out;
   }
   const prev = await store.getUserSettings(auth.user.id);
   const projectChanged = body.projectPath !== undefined && (prev?.projectPath || null) !== (patch.projectPath ?? prev?.projectPath ?? null);
@@ -431,6 +552,29 @@ route('GET', '/api/fs/browse', async (req, res, body, params, auth, query) => {
   });
 });
 
+// Create a directory (nested paths allowed, e.g. "project/DDOS") inside a
+// browsed folder - used by the project picker.
+route('POST', '/api/fs/mkdir', async (req, res, body, params, auth) => {
+  const parent = path.resolve(String(body.path || ''));
+  const rel = String(body.name || '').trim();
+  const segments = rel.split('/').filter(Boolean);
+  if (!rel || rel.length > 300 || rel.startsWith('/') || rel.includes('\\')
+      || segments.some(s => s === '.' || s === '..')) {
+    throw httpError(400, 'Invalid folder path');
+  }
+  const st = await fs.promises.stat(parent).catch(() => null);
+  if (!st?.isDirectory()) throw httpError(400, 'Parent is not a directory');
+  const target = path.join(parent, ...segments);
+  const existing = await fs.promises.stat(target).catch(() => null);
+  if (existing) throw httpError(400, existing.isDirectory() ? 'Folder already exists' : 'A file with that name exists');
+  try {
+    await fs.promises.mkdir(target, { recursive: true });
+  } catch (e) {
+    throw httpError(400, String(e.message));
+  }
+  sendJson(res, 200, { ok: true, path: target });
+});
+
 // Memories
 route('GET', '/api/memories', async (req, res, body, params, auth) => {
   sendJson(res, 200, { memories: await store.listMemories(auth.user.id) });
@@ -446,7 +590,7 @@ route('DELETE', '/api/memories/:id', async (req, res, body, params, auth) => {
 });
 
 route('GET', '/api/tools', async (req, res, body, params, auth) => {
-  sendJson(res, 200, { tools: listTools(), skills: await accessibleSkills(auth.user.id), providers: listProviders() });
+  sendJson(res, 200, { tools: listTools(), skills: await accessibleSkills(auth.user.id), providers: await listProviders(auth.user.id) });
 });
 route('GET', '/api/models', async (req, res, body, params, auth) => {
   // Brainxiex models (public endpoint) + configured alternates
@@ -468,8 +612,25 @@ route('GET', '/api/models', async (req, res, body, params, auth) => {
       models.push({ id: `google:${m}`, name: m, provider: 'google' });
     }
   }
+  // User-defined custom providers (settings.customProviders)
+  for (const p of await getCustomProviders(auth.user.id)) {
+    let ids = Array.isArray(p.models) ? p.models.filter(Boolean) : [];
+    if (!ids.length) ids = await createCompat({ baseUrl: p.baseUrl, apiKey: p.apiKey || '', defaultModel: '' }).listModels();
+    for (const mid of ids.slice(0, 60)) {
+      models.push({ id: `custom:${p.id}:${mid}`, name: `${mid} · ${p.name || p.id}`, provider: p.name || p.id });
+    }
+  }
   sendJson(res, 200, { models, default: config.brainxiex.model });
 });
+// Test a custom OpenAI-compatible provider endpoint before saving it.
+route('POST', '/api/providers/test', async (req, res, body, params, auth) => {
+  const baseUrl = String(body.baseUrl || '').trim();
+  if (!/^https?:\/\//i.test(baseUrl)) throw httpError(400, 'baseUrl must start with http:// or https://');
+  const apiKey = String(body.apiKey || '').trim().slice(0, 300);
+  const models = await createCompat({ baseUrl, apiKey, defaultModel: '' }).listModels();
+  sendJson(res, 200, { models });
+});
+
 route('GET', '/api/usage', async (req, res, body, params, auth) => {
   const usage = await store.getUsage(auth.user.id);
   // Live remaining-limit check via brainxiex ceklimit (same as get_usage tool)
@@ -547,6 +708,12 @@ const server = http.createServer(async (req, res) => {
 
   try {
     if (pathname.startsWith('/api/')) {
+      // File uploads use a raw binary body (larger than the JSON limit).
+      if (pathname === '/api/upload' && req.method === 'POST') {
+        const upAuth = await requireUser(req);
+        await handleUpload(req, res, upAuth.user.id);
+        return;
+      }
       for (const r of routes) {
         const m = pathname.match(r.rx);
         if (m && r.method === req.method) {

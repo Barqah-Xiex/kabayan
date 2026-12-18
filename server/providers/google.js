@@ -73,6 +73,7 @@ export async function* streamChat({ messages, model, signal, apiKey }) {
   let buffer = '';
   let full = '';
   let usage = null;
+  let finishReason = null;
   try {
     for (;;) {
       const { done, value } = await reader.read();
@@ -86,6 +87,8 @@ export async function* streamChat({ messages, model, signal, apiKey }) {
         if (!data || data === '[DONE]') continue;
         let p; try { p = JSON.parse(data); } catch { continue; }
         if (p.usage) usage = p.usage;
+        const fr = p?.choices?.[0]?.finish_reason;
+        if (fr) finishReason = fr;
         const delta = p?.choices?.[0]?.delta?.content || '';
         if (delta) { full += delta; yield { type: 'delta', text: delta }; }
         const reasoning = p?.choices?.[0]?.delta?.reasoning_content || '';
@@ -95,7 +98,7 @@ export async function* streamChat({ messages, model, signal, apiKey }) {
   } finally {
     reader.releaseLock();
   }
-  yield { type: 'done', content: full, usage };
+  yield { type: 'done', content: full, usage, finishReason };
 }
 
 // Model list for the picker: live fetch when keyed, else static fallback.

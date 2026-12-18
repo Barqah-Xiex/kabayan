@@ -1,6 +1,21 @@
 @import "tailwindcss";
+@import "highlight.js/styles/github-dark.css";
 
 /* Bundled fonts (offline-safe - no Google Fonts CDN dependency) */
+@font-face {
+  font-family: 'Fredoka';
+  src: url('/fonts/fredoka.woff2') format('woff2');
+  font-weight: 300 700;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Fira Code';
+  src: url('/fonts/fira-code.woff2') format('woff2');
+  font-weight: 300 700;
+  font-style: normal;
+  font-display: swap;
+}
 @font-face {
   font-family: 'Inter';
   src: url('/fonts/inter.woff2') format('woff2');
@@ -60,14 +75,16 @@ html, body, #root {
 }
 
 body {
-  font-family: 'Inter', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  font-family: 'Fredoka', 'Inter', system-ui, -apple-system, 'Segoe UI', sans-serif;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
 }
 
-/* route Tailwind's font-mono utility to JetBrains Mono too */
-.font-mono {
-  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+/* route Tailwind's font-mono utility to the code fonts, with ligatures */
+.font-mono, pre, code, kbd, samp {
+  font-family: 'Fira Code', 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-variant-ligatures: common-ligatures;
+  font-feature-settings: "calt" 1, "liga" 1;
 }
 
 /* Android WebView needs the -webkit- prefix for text selection handles */
@@ -120,6 +137,11 @@ body {
   color: var(--color-error);
   border-color: color-mix(in oklab, var(--color-error) 40%, transparent);
 }
+.kx-btn-danger-solid {
+  background: var(--color-error);
+  color: var(--color-error-content);
+  border-color: transparent;
+}
 .kx-btn-sm { padding: 0.35rem 0.7rem; font-size: 0.75rem; border-radius: 0.5rem; }
 .kx-btn-xs { padding: 0.2rem 0.5rem; font-size: 0.7rem; border-radius: 0.4rem; }
 .kx-btn-icon { padding: 0.4rem; }
@@ -152,9 +174,13 @@ body {
   font-size: 0.85rem;
 }
 .md-body code {
-  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: 'Fira Code', 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-variant-ligatures: common-ligatures;
+  font-feature-settings: "calt" 1, "liga" 1;
   font-size: 0.85em;
 }
+.md-body pre code { font-size: 0.85rem; background: none; padding: 0; }
+.md-body .hljs { background: transparent; padding: 0; }
 .md-body :not(pre) > code {
   background: hsl(211.2 100% 12%);
   padding: 0.15em 0.35em;

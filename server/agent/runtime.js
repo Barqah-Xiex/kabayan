@@ -27,7 +27,7 @@ function trimForRetry(messages, keepTail = 8) {
   if (rest[tailStart]?.role === 'user' && /^Tool result/.test(String(rest[tailStart].content))) tailStart--;
   if (tailStart < 1) return messages;
   const dropped = rest.slice(0, tailStart);
-  const memory = dropped.map(m => `${m.role}: ${String(m.content).slice(0, 400)}`).join('\n').slice(0, 6000);
+  const memory = dropped.map(m => `${m.role}: ${typeof m.content === 'string' ? m.content : JSON.stringify(m.content).slice(0, 200)}`).join('\n').slice(0, 6000);
   return [
     ...head,
     { role: 'system', content: `Temporary memory - earlier turns trimmed after an empty response:\n${memory}` },
@@ -51,7 +51,19 @@ Never invent tool results. If the user asks you to remember/store/save
 information, you MUST call the remember tool first. If asked for the time,
 calculate something, or fetch a URL, call the matching tool. Never claim a
 tool was used unless you emitted a tool_call block. If no tool is needed,
-answer normally.`;
+answer normally.
+Attachments: when the user message contains "[Lampiran: <path> ...]" lines,
+those files were uploaded by the user. Read text files with read_file
+BEFORE answering anything about their content - never guess or summarize a
+file you have not read. Pass the path EXACTLY as written - if it starts with
+"@uploads/" keep the "@" (it marks the uploads folder, not a project file).
+For binary files use run_command (e.g. python, pdftotext, ffprobe). The
+public URL after the last "-" can be shared with the user.
+Showing files: if the user asks you to show/display/print a file or its
+content ("perlihatkan", "tampilkan", "lihat isi", "show", "print", "cat"),
+your final answer MUST contain the actual file content verbatim inside a
+code block - do NOT just describe or summarize it. Keep the answer focused
+on the requested content.`;
 
 function toolPrompt(disabled = new Set()) {
   const specs = listTools()
@@ -126,16 +138,17 @@ export function parseToolCall(text) {
 /**
  * Run the agent loop. onEvent receives delta/tool/done/error events.
  */
-export async function runAgent({ userId, conversationId, userText, model, signal, onEvent }) {
+export async function runAgent({ userId, conversationId, userText, images = [], model, signal, onEvent }) {
   const emit = (e) => { try { onEvent?.(e); } catch {} };
   const started = Date.now();
   const runId = await store.createRun(userId, conversationId);
+  let iterations = 0;
 
   try {
     const memories = await store.listMemories(userId);
     const userApiKey = await store.getUserApiKey(userId);
     const settings = await store.getUserSettings(userId);
-    const { provider, name: providerName, model: modelName } = resolveModel(model);
+    const { provider, name: providerName, model: modelName } = await resolveModel(model, userId);
     const history = conversationId
       ? (await store.listMessages(userId, conversationId, MAX_HISTORY))
           .filter(m => m.role === 'user' || m.role === 'assistant')
@@ -147,19 +160,34 @@ export async function runAgent({ userId, conversationId, userText, model, signal
     const messages = buildMessages(history, memories.map(m => `${m.kind}: ${m.content}`), settings.customPrompt);
     const disabledTools = new Set(settings.disabledTools || []);
     const projectCtx = await discoverProjectContext(userId);
-    messages[0].content += '\n' + toolPrompt(disabledTools) + skillsPromptSection() + projectContextSection(projectCtx);
-    messages.push({ role: 'user', content: userText });
+    const ctxBlock = '\n' + toolPrompt(disabledTools) + skillsPromptSection() + projectContextSection(projectCtx);
+    if (messages[0]?.role === 'system') messages[0].content += ctxBlock;
+    else messages.unshift({ role: 'system', content: ctxBlock.trim() });
+    // Image attachments go as OpenAI-style content parts so vision-capable
+    // models can see them; history keeps the text-only [Lampiran] refs.
+    messages.push({
+      role: 'user',
+      content: images.length
+        ? [{ type: 'text', text: userText }, ...images.map(url => ({ type: 'image_url', image_url: { url } }))]
+        : userText,
+    });
 
     // Per-user override (settings.maxIterations), else env, else default.
     const maxIter = Number(settings.maxIterations) > 0
       ? Math.min(Math.floor(Number(settings.maxIterations)), 100)
       : MAX_ITERATIONS;
 
-    let iterations = 0;
     let emptyRetries = 0;
+    let lengthContinues = 0;
+    let intentNudges = 0;
+    let readNudges = 0;
+    let readFileUsed = false;
+    let pendingRead = null;
+    const wantsShow = /(perlihat\w*|tampil\w*|lihat|show|print|dump|baca\w*|isi file|head\b)/i.test(String(userText));
     let finalText = '';
     let totalUsage = null;
     let apiQuota = null;
+    let payloadWarned = false;
 
     while (iterations < maxIter) {
       if (signal?.aborted) throw Object.assign(new Error('Cancelled'), { cancelled: true });
@@ -167,11 +195,24 @@ export async function runAgent({ userId, conversationId, userText, model, signal
       iterations++;
       await store.updateRunIterations(runId, iterations);
 
+      // Rough payload-size guard: tool results (paged file reads, listings)
+      // can push the request past the model's context window, in which case
+      // the provider silently truncates and the model "didn't read everything".
+      if (!payloadWarned) {
+        const payloadChars = messages.reduce((n, m) =>
+          n + (typeof m.content === 'string' ? m.content.length : JSON.stringify(m.content).length), 0);
+        if (payloadChars > 60 * 1024) {
+          payloadWarned = true;
+          emit({ type: 'delta', text: `\n\n> ⚠️ Konteks ~${Math.round(payloadChars / 1024)}KB - kemungkinan melebihi kapasitas model ini, jadi sebagian isi bisa terpotong di sisi provider.\n` });
+        }
+      }
+
       // Stream the reply live; the masker strips tool_call protocol blocks
       // so users only see real text while the model is still generating.
       let content = '';
       let usage = null;
       let quota = null;
+      let finishReason = null;
       const mask = createToolCallMask();
       for await (const ev of provider.streamChat({
         messages, model: modelName, signal,
@@ -186,6 +227,7 @@ export async function runAgent({ userId, conversationId, userText, model, signal
         } else if (ev.type === 'done') {
           if (ev.usage) usage = ev.usage;
           if (ev.quota) quota = ev.quota;
+          if (ev.finishReason) finishReason = ev.finishReason;
           if (ev.content && ev.content.length >= content.length) content = ev.content;
         }
       }
@@ -204,6 +246,32 @@ export async function runAgent({ userId, conversationId, userText, model, signal
 
       const parsed = parseToolCall(content);
       if (!parsed) {
+        // Reply was cut off by the provider's length limit - keep going
+        // instead of ending the run mid-sentence.
+        if (finishReason === 'length' && lengthContinues < 3 && !signal?.aborted) {
+          lengthContinues++;
+          emit({ type: 'delta', text: '\n\n↻ _Response terpotong - melanjutkan…_\n\n' });
+          messages.push({ role: 'assistant', content });
+          messages.push({ role: 'user', content: 'Your previous reply was cut off by the length limit. Continue exactly where you left off - do not repeat what you already wrote.' });
+          continue;
+        }
+        // Model described a tool call in plain text instead of emitting the
+        // fenced tool_call block (e.g. "Saya Memanggil Tools run_command").
+        // Nudge it to emit the real block instead of ending the run.
+        const mentionedTool = content.length < 400
+          ? listTools().map(t => t.name).find(n => new RegExp(`\\b${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`).test(content))
+          : null;
+        if (mentionedTool && intentNudges < 2 && !signal?.aborted
+            && /(memanggil|menjalankan|panggil|call|run|execute|menggunakan|tool)/i.test(content)) {
+          intentNudges++;
+          emit({ type: 'tool', name: mentionedTool, status: 'error', error: 'Tool call was described as text, not emitted as tool_call block' });
+          messages.push({ role: 'assistant', content });
+          messages.push({
+            role: 'user',
+            content: `You mentioned "${mentionedTool}" but did not emit a tool call. Emit EXACTLY one fenced block now:\n\`\`\`tool_call\n{"name": "${mentionedTool}", "args": {...}}\n\`\`\`\nwith the correct args, then wait for the result.`,
+          });
+          continue;
+        }
         // The model emitted a tool_call block we couldn't use (bad JSON or
         // unregistered tool name, e.g. an MCP server that isn't connected).
         // Tell it what went wrong and let it retry instead of ending the run
@@ -219,6 +287,33 @@ export async function runAgent({ userId, conversationId, userText, model, signal
             content: `Your tool_call was invalid${attempted ? ` ("${attempted}" is not a registered tool)` : ''}. `
               + (isMcp ? 'That MCP tool is unavailable - the MCP server may be disconnected; tell the user to check Integrations, or use a different approach. ' : '')
               + 'Use EXACTLY one tool from the available list with valid JSON, or answer normally without a tool_call block.\n\nContinue.',
+          });
+          continue;
+        }
+        // File was only partially read - don't accept a final answer until
+        // the model pages through the rest with read_file offset/limit.
+        if (pendingRead && readNudges < 8 && !signal?.aborted) {
+          readNudges++;
+          messages.push({ role: 'assistant', content });
+          messages.push({
+            role: 'user',
+            content: `The file "${pendingRead.path}" has NOT been fully read yet - you only saw part of it. `
+              + `Call read_file again now with {"path":"${pendingRead.path}","offset":${pendingRead.offset},"limit":2000} `
+              + 'and keep paging until hasMore is false. Only then give your final answer.',
+          });
+          continue;
+        }
+        // User asked to see file content but the model only described it.
+        // Nudge once or twice to paste the actual content in a code block.
+        if (wantsShow && readFileUsed && intentNudges < 2 && !signal?.aborted
+            && !/```/.test(content) && content.length < 8000) {
+          intentNudges++;
+          messages.push({ role: 'assistant', content });
+          messages.push({
+            role: 'user',
+            content: 'The user asked to SEE the actual file content, but your reply only described it. '
+              + 'Output the file content verbatim inside a fenced code block now, using the content from the read_file tool result. '
+              + 'Do not just summarize or describe it.',
           });
           continue;
         }
@@ -240,10 +335,20 @@ export async function runAgent({ userId, conversationId, userText, model, signal
       try {
         if (disabledTools.has(call.name)) throw new Error(`Tool "${call.name}" is disabled in user settings`);
         toolResult = await executeTool(call.name, call.args || {}, { userId, conversationId, signal, emit });
+        if (call.name === 'read_file' && !String(toolResult).startsWith('ERROR')) readFileUsed = true;
         emit({ type: 'tool', name: call.name, status: 'done', result: String(toolResult).slice(0, 4000) });
       } catch (err) {
         toolResult = `ERROR: ${err.message}`;
         emit({ type: 'tool', name: call.name, status: 'error', error: err.message });
+      }
+
+      // Track unfinished read_file paging so a premature final answer gets
+      // nudged back into reading the remaining lines.
+      if (call.name === 'read_file') {
+        try {
+          const r = JSON.parse(String(toolResult));
+          pendingRead = r.hasMore && r.nextOffset ? { path: r.path, offset: r.nextOffset } : null;
+        } catch { pendingRead = null; }
       }
 
       await store.appendMessage(userId, conversationId, {

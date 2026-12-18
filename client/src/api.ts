@@ -35,6 +35,7 @@ export interface ToolInfo { name: string; description: string; parameters?: any;
 export interface McpServerInfo { name: string; transport?: 'http' | 'stdio'; url?: string; command?: string; args?: string[]; cwd?: string; managed: 'env' | 'file'; state: string; tools: number; error?: string | null }
 export interface CustomToolInfo { name: string; description?: string; url: string; method?: string }
 export interface ModelInfo { id: string; name: string; provider: string }
+export interface CustomProvider { id: string; name: string; baseUrl: string; apiKey?: string; models?: string[] }
 
 export const api = {
   listModels: () => req<{ models: ModelInfo[]; default: string }>('/api/models'),
@@ -60,14 +61,18 @@ export const api = {
   createConversation: (title?: string) => req<Conversation>('/api/conversations', { method: 'POST', body: JSON.stringify({ title }) }),
   getConversation: (id: string) => req<{ conversation: Conversation }>(`/api/conversations/${id}`),
   deleteConversation: (id: string) => req(`/api/conversations/${id}`, { method: 'DELETE' }),
+  purgeConversations: (seconds: number) => req<{ deleted: number; cutoff: string }>('/api/conversations/purge', { method: 'POST', body: JSON.stringify({ seconds }) }),
   listMessages: (id: string) => req<{ messages: ChatMessage[] }>(`/api/conversations/${id}/messages`),
   listMemories: () => req<{ memories: Memory[] }>('/api/memories'),
   addMemory: (content: string, kind = 'note') => req('/api/memories', { method: 'POST', body: JSON.stringify({ content, kind }) }),
   deleteMemory: (id: string) => req(`/api/memories/${id}`, { method: 'DELETE' }),
-  getSettings: () => req<{ settings: { customPrompt?: string; projectPath?: string | null; disabledTools?: string[]; maxIterations?: number | null }; cwd?: string }>('/api/settings'),
-  saveSettings: (patch: { customPrompt?: string; projectPath?: string | null; disabledTools?: string[]; maxIterations?: number | null }) =>
-    req<{ settings: { customPrompt?: string; projectPath?: string | null } }>('/api/settings', { method: 'PUT', body: JSON.stringify(patch) }),
+  getSettings: () => req<{ settings: { customPrompt?: string; projectPath?: string | null; disabledTools?: string[]; maxIterations?: number | null; customProviders?: CustomProvider[] }; cwd?: string; defaultSystemPrompt?: string }>('/api/settings'),
+  saveSettings: (patch: { customPrompt?: string; projectPath?: string | null; disabledTools?: string[]; maxIterations?: number | null; customProviders?: CustomProvider[] }) =>
+    req<{ settings: { customPrompt?: string; projectPath?: string | null; customProviders?: CustomProvider[] } }>('/api/settings', { method: 'PUT', body: JSON.stringify(patch) }),
+  testProvider: (b: { baseUrl: string; apiKey?: string }) =>
+    req<{ models: string[] }>('/api/providers/test', { method: 'POST', body: JSON.stringify(b) }),
   browseFs: (path?: string) => req<{ path: string; parent: string | null; dirs: string[]; home?: string; roots?: { path: string; label: string }[] }>(`/api/fs/browse${path ? `?path=${encodeURIComponent(path)}` : ''}`),
+  mkdirFs: (b: { path: string; name: string }) => req<{ ok: boolean; path: string }>('/api/fs/mkdir', { method: 'POST', body: JSON.stringify(b) }),
   listIntegrations: () => req<{ mcp: McpServerInfo[]; customTools: CustomToolInfo[]; tools: ToolInfo[] }>('/api/integrations'),
   addMcpServer: (b: { name: string; url?: string; headers?: Record<string, string>; command?: string; args?: string[]; env?: Record<string, string>; cwd?: string }) =>
     req('/api/mcp/servers', { method: 'POST', body: JSON.stringify(b) }),
@@ -112,15 +117,39 @@ export interface ChatEvents {
   onError?: (message: string) => void;
 }
 
+export interface Attachment {
+  path: string
+  name: string
+  size: number
+  mime: string
+  url?: string | null
+}
+
+// Raw binary upload - files land in <project>/uploads/ on the server.
+export async function uploadFile(file: File): Promise<Attachment> {
+  const res = await fetch('/api/upload', {
+    method: 'POST',
+    headers: {
+      'Content-Type': file.type || 'application/octet-stream',
+      'x-file-name': encodeURIComponent(file.name),
+      ...(getToken() ? { Authorization: `Bearer ${getToken()}` } : {}),
+    },
+    body: file,
+  });
+  const d = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error((d as any).error || `HTTP ${res.status}`);
+  return d as Attachment;
+}
+
 // POST /api/chat with SSE streaming
-export async function streamChat(message: string, conversationId: string | null, ev: ChatEvents, model?: string, signal?: AbortSignal): Promise<void> {
+export async function streamChat(message: string, conversationId: string | null, ev: ChatEvents, model?: string, signal?: AbortSignal, attachments?: Attachment[]): Promise<void> {
   const res = await fetch('/api/chat', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       ...(getToken() ? { Authorization: `Bearer ${getToken()}` } : {}),
     },
-    body: JSON.stringify({ message, conversationId, ...(model ? { model } : {}) }),
+    body: JSON.stringify({ message, conversationId, ...(model ? { model } : {}), ...(attachments?.length ? { attachments } : {}) }),
     signal,
   });
   if (!res.ok || !res.body) {

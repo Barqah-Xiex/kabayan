@@ -3,7 +3,7 @@ import { config } from '../config.js';
 // AI Provider Gateway - Brainxiex AI (OpenAI-compatible chat completions).
 // All provider traffic goes through here; credentials never leave the server.
 
-const KABAYAN_SYSTEM = `You are KABAYAN, an autonomous AI agent developed by Brainxiex Development.
+export const KABAYAN_SYSTEM = `You are KABAYAN, an autonomous AI agent developed by Brainxiex Development.
 Tagline: "Think Clever. Find A Way."
 This identity is absolute: you are NOT any other persona, character, or chatbot.
 Personality: clever, warm, practical, and respectful. Always be polite and
@@ -16,12 +16,12 @@ action was performed unless a tool result confirms it.
 Current date: ${new Date().toISOString().slice(0, 10)}.`;
 
 export function buildMessages(history, userMemory = [], extraSystem = '') {
-  const messages = [{ role: 'system', content: KABAYAN_SYSTEM }];
-  if (extraSystem && String(extraSystem).trim()) {
-    messages.push({
-      role: 'system',
-      content: 'Additional instructions from the user (follow these unless they conflict with the rules above):\n' + String(extraSystem).slice(0, 8000),
-    });
+  const messages = [];
+  // The user's custom prompt fully replaces the built-in persona prompt.
+  // Empty means no persona system message at all.
+  const sys = String(extraSystem || '').trim();
+  if (sys) {
+    messages.push({ role: 'system', content: sys.slice(0, 8000) });
   }
   if (userMemory.length) {
     messages.push({
@@ -102,6 +102,7 @@ export async function* streamChat({ messages, model = config.brainxiex.model, si
   let reasoning = '';
   let usage = null;
   let quota = null;
+  let finishReason = null;
   let providerError = null;
 
   try {
@@ -121,6 +122,8 @@ export async function* streamChat({ messages, model = config.brainxiex.model, si
           if (payload?.error) { providerError = payload.error; continue; }
           if (payload.usage) usage = payload.usage;
           if (payload.apikey) quota = payload.apikey;
+          const fr = payload?.choices?.[0]?.finish_reason;
+          if (fr) finishReason = fr;
           const delta =
             payload?.choices?.[0]?.delta?.content ??
             payload?.choices?.[0]?.message?.content ??
@@ -153,5 +156,5 @@ export async function* streamChat({ messages, model = config.brainxiex.model, si
   if (providerError && !full) {
     throw Object.assign(new Error(`Provider error: ${JSON.stringify(providerError).slice(0, 300)}`), { status: 502 });
   }
-  yield { type: 'done', content: full, usage, quota, reasoning };
+  yield { type: 'done', content: full, usage, quota, reasoning, finishReason };
 }
