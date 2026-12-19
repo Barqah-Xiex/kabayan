@@ -337,11 +337,11 @@ function Sidebar(props: {
       }
     })
   }, [])
-  // "Ready" toast auto-dismisses after 5s; the payload stays on disk so the
-  // notification comes back on the next launch if the user postpones.
+  // "Ready" toast auto-dismisses after 5 minutes; the payload stays on disk
+  // so the notification comes back on the next launch if the user postpones.
   useEffect(() => {
     if (upd?.stage !== 'ready') return
-    const t = setTimeout(() => setUpd(u => (u?.stage === 'ready' ? null : u)), 5000)
+    const t = setTimeout(() => setUpd(u => (u?.stage === 'ready' ? null : u)), 5 * 60 * 1000)
     return () => clearTimeout(t)
   }, [upd?.stage, upd?.version])
   const remaining = usage?.limit?.remaining
