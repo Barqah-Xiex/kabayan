@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ChangeEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import rehypeHighlight from 'rehype-highlight'
@@ -11,6 +11,27 @@ import {
   type Attachment,
   type McpServerInfo, type CustomToolInfo, type ToolInfo, type SshConfig,
 } from './api'
+
+const INPUT_PLACEHOLDERS = [
+  'Waduh, perkara apa lagi nih? Ceritakan!',
+  'Tenang, jangan panik. Kabayan belum makan, tapi masih bisa mikir.',
+  'Ada masalah? Siapa tahu akal Kabayan lebih panjang.',
+  'Mau cari solusi atau bikin masalah baru?',
+  'Coba ceritakan, jangan cuma dipendam.',
+  'Wah, ini sepertinya butuh akal tambahan.',
+  'Ada ide? Jangan sampai Kabayan kalah pintar.',
+  'Apa yang sedang kita akali hari ini?',
+  'Silakan keluarkan isi kepala, jangan disimpan semua.',
+  'Hmm... menarik. Coba kita pikirkan sambil santai.',
+  'Pekerjaan berat? Kita akali biar terasa ringan.',
+  'Jangan buru-buru menyerah, akal masih gratis!',
+  'Mau tanya apa? Jangan sungkan, Kabayan juga penasaran.',
+  'Waduh, sepertinya ada petualangan baru.',
+  'Sok, keluarkan misinya. Kabayan siap beraksi!',
+  'Kalau bisa dipermudah, kenapa harus dibuat pusing?',
+  'Punya rencana besar? Kabayan siap jadi penasihat.',
+  'Coba kasih teka-teki, siapa tahu Kabayan lagi beruntung.',
+]
 
 // ---------- Desktop window chrome (Electron frameless) ----------
 type DeskBridge = {
@@ -2221,6 +2242,10 @@ export default function App() {
   const [messages, setMessages] = useState<LiveMsg[]>([])
   const [memories, setMemories] = useState<Memory[]>([])
   const [input, setInput] = useState('')
+  // Random cheeky placeholder, re-rolled per conversation.
+  const inputPlaceholder = useMemo(
+    () => INPUT_PLACEHOLDERS[Math.floor(Math.random() * INPUT_PLACEHOLDERS.length)],
+    [activeId])
   const [sending, setSending] = useState(false)
   const [sidebarOpen, setSidebarOpen] = useState(() => typeof window !== 'undefined' && window.innerWidth >= 1024)
   const [apikey, setApikey] = useState<{ hasKey: boolean; source: string | null } | null>(null)
@@ -2677,7 +2702,7 @@ export default function App() {
               ref={inputRef}
               className="kx-field resize-none !rounded-xl"
               rows={3}
-              placeholder="Message KABAYAN…"
+              placeholder={inputPlaceholder}
               value={input}
               onChange={e => {
                 setInput(e.target.value)
