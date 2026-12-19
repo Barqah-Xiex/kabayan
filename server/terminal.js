@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
-import { projectDir } from './tools/workspace.js';
+import { projectBackend, sshArgv, shellQuote } from './tools/workspace.js';
 import { httpError } from './auth.js';
 
 // Interactive terminal sessions - real PTY via util-linux `script`.
@@ -82,28 +82,44 @@ export async function createSession(userId) {
     sessions.delete(old.id);
   }
 
-  const dir = await projectDir(userId);
-  await fs.mkdir(dir, { recursive: true });
-
+  const backend = await projectBackend(userId);
   const env = {
     ...process.env,
     TERM: 'xterm-256color',
     COLORTERM: 'truecolor',
   };
-  const scriptBin = await ptyCommand();
+  let dir;
   let proc;
-  if (scriptBin) {
-    // Real interactive shell under a PTY: reads rc files like an SSH session
-    // (aliases, prompt, PATH), and the tty line discipline echoes input.
-    // bash on desktop/Linux, sh (mksh) on Android where bash doesn't exist.
-    const shell = process.env.KABAYAN_SCRIPT ? 'sh' : 'bash';
-    proc = spawn(scriptBin, ['-qefc', `exec ${shell} -i`, '/dev/null'], {
-      cwd: dir, env, stdio: ['pipe', 'pipe', 'pipe'],
+  let pty = false;
+  if (backend.kind === 'ssh') {
+    // Remote workspace: interactive login shell over ssh -tt (remote PTY gives
+    // echo, job control and readline; stdin/stdout stream through the pipes).
+    const who = `${backend.profile.user ? `${backend.profile.user}@` : ''}${backend.profile.host}`;
+    dir = `${who}:${backend.root}`;
+    const remote = `cd ${shellQuote(backend.root)} && ` +
+      'if command -v bash >/dev/null 2>&1; then exec bash -l; else exec sh -l; fi';
+    proc = spawn('ssh', sshArgv(backend.profile, remote, { pty: true }), {
+      env, stdio: ['pipe', 'pipe', 'pipe'],
     });
+    pty = true;
   } else {
-    // No PTY (Android): plain interactive shell over pipes. No job control
-    // or readline editing, but commands still run.
-    proc = spawn('sh', ['-i'], { cwd: dir, env, stdio: ['pipe', 'pipe', 'pipe'] });
+    dir = backend.root;
+    await fs.mkdir(dir, { recursive: true });
+    const scriptBin = await ptyCommand();
+    if (scriptBin) {
+      // Real interactive shell under a PTY: reads rc files like an SSH session
+      // (aliases, prompt, PATH), and the tty line discipline echoes input.
+      // bash on desktop/Linux, sh (mksh) on Android where bash doesn't exist.
+      const shell = process.env.KABAYAN_SCRIPT ? 'sh' : 'bash';
+      proc = spawn(scriptBin, ['-qefc', `exec ${shell} -i`, '/dev/null'], {
+        cwd: dir, env, stdio: ['pipe', 'pipe', 'pipe'],
+      });
+      pty = true;
+    } else {
+      // No PTY (Android): plain interactive shell over pipes. No job control
+      // or readline editing, but commands still run.
+      proc = spawn('sh', ['-i'], { cwd: dir, env, stdio: ['pipe', 'pipe', 'pipe'] });
+    }
   }
 
   const s = {
@@ -129,9 +145,9 @@ export async function createSession(userId) {
     sessions.delete(s.id);
   });
 
-  console.log(`[terminal] session ${s.id} cwd=${dir} pty=${!!scriptBin}${scriptBin ? '' : ' (no PTY - echo limited)'}`);
+  console.log(`[terminal] session ${s.id} cwd=${dir} backend=${backend.kind} pty=${pty}`);
   sessions.set(s.id, s);
-  return { id: s.id, cwd: dir, pty: !!scriptBin };
+  return { id: s.id, cwd: dir, pty };
 }
 
 export function getSession(userId, id) {

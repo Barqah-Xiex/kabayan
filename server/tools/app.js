@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { registerTool } from './registry.js';
 import * as store from '../storage/service.js';
-import { projectDir } from './workspace.js';
+import { projectDir, normalizeSsh } from './workspace.js';
 import { killUserSessions } from '../terminal.js';
 import { listSkills, getSkill, saveSkill, deleteSkill } from '../skills/index.js';
 import { httpError } from '../auth.js';
@@ -24,6 +24,7 @@ registerTool({
       disableTools: { type: 'array', items: { type: 'string' }, description: 'Tool names to disable' },
       enableTools: { type: 'array', items: { type: 'string' }, description: 'Tool names to re-enable' },
       maxIterations: { type: 'integer', description: 'Max tool-call iterations per reply (1-100, empty/null resets to default 50)' },
+      ssh: { type: 'object', description: 'SSH remote workspace {host, user, port, remotePath, identityFile} - when set, all file/command/terminal tools run on that host. Pass null to disconnect.' },
     },
   },
   handler: async (args, { userId }) => {
@@ -34,6 +35,7 @@ registerTool({
         cwd: await projectDir(userId),
         settings: {
           projectPath: settings.projectPath || null,
+          ssh: settings.ssh || null,
           customPrompt: settings.customPrompt || '',
           disabledTools: settings.disabledTools || [],
           maxIterations: settings.maxIterations || null,
@@ -69,19 +71,29 @@ registerTool({
       const n = Number(args.maxIterations);
       patch.maxIterations = Number.isFinite(n) && n > 0 ? Math.min(Math.floor(n), 100) : null;
     }
+    if (args.ssh !== undefined) {
+      try {
+        patch.ssh = normalizeSsh(args.ssh);
+      } catch (e) {
+        throw httpError(400, e.message);
+      }
+    }
 
     if (!Object.keys(patch).length) return { ok: true, changed: [], settings: prev };
 
     const projectChanged = patch.projectPath !== undefined &&
       (prev.projectPath || null) !== (patch.projectPath ?? null);
+    const sshChanged = patch.ssh !== undefined &&
+      JSON.stringify(prev.ssh || null) !== JSON.stringify(patch.ssh);
     const settings = await store.updateUserSettings(userId, patch);
-    if (projectChanged) killUserSessions(userId);
+    if (projectChanged || sshChanged) killUserSessions(userId);
     return {
       ok: true,
       changed: Object.keys(patch),
       cwd: await projectDir(userId),
       settings: {
         projectPath: settings.projectPath || null,
+        ssh: settings.ssh || null,
         customPrompt: settings.customPrompt || '',
         disabledTools: settings.disabledTools || [],
         maxIterations: settings.maxIterations || null,

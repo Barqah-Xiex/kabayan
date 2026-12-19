@@ -1,6 +1,5 @@
-import fs from 'node:fs/promises';
 import path from 'node:path';
-import { projectDir } from '../tools/workspace.js';
+import { projectDir, projectBackend } from '../tools/workspace.js';
 
 // Project context discovery - same idea as Codex (AGENTS.md), Claude Code
 // (CLAUDE.md + .claude/skills), Copilot (.github/copilot-instructions.md),
@@ -8,6 +7,7 @@ import { projectDir } from '../tools/workspace.js';
 // Scans the user's project root once per run and injects what it finds into
 // the system prompt. Project skills are listed with their SKILL.md path so
 // the agent can load full content on demand via read_file.
+// Works on both local and SSH (remote) workspace backends.
 
 const INSTRUCTION_FILES = [
   'AGENTS.md',
@@ -43,11 +43,11 @@ function parseFrontmatter(raw) {
   return { meta, body: m[2] };
 }
 
-async function readCapped(file) {
+async function readCapped(backend, abs) {
   try {
-    const st = await fs.stat(file);
-    if (!st.isFile() || st.size > MAX_FILE_BYTES) return null;
-    return await fs.readFile(file, 'utf8');
+    const st = await backend.stat(abs);
+    if (!st?.file || st.size > MAX_FILE_BYTES) return null;
+    return await backend.readFile(abs);
   } catch { return null; }
 }
 
@@ -57,13 +57,14 @@ export async function discoverProjectContext(userId) {
 
   const value = { instructions: [], skills: [], root: null };
   try {
-    const root = await projectDir(userId);
-    value.root = root;
+    const backend = await projectBackend(userId);
+    value.root = await projectDir(userId);
+    const abs = rel => path.posix.join(backend.root, rel);
     let budget = MAX_TOTAL_BYTES;
 
     for (const rel of INSTRUCTION_FILES) {
       if (budget <= 0) break;
-      const raw = await readCapped(path.join(root, rel));
+      const raw = await readCapped(backend, abs(rel));
       if (raw == null) continue;
       const slice = raw.slice(0, budget);
       budget -= slice.length;
@@ -71,13 +72,11 @@ export async function discoverProjectContext(userId) {
     }
 
     for (const dirRel of SKILL_DIRS) {
-      const dir = path.join(root, dirRel);
-      let entries = [];
-      try { entries = await fs.readdir(dir, { withFileTypes: true }); } catch { continue; }
+      const entries = await backend.readdir(abs(dirRel));
       for (const e of entries) {
-        if (!e.isDirectory()) continue;
-        const skillMd = path.join(dir, e.name, 'SKILL.md');
-        const raw = await readCapped(skillMd);
+        if (!e.dir) continue;
+        const skillMd = abs(path.posix.join(dirRel, e.name, 'SKILL.md'));
+        const raw = await readCapped(backend, skillMd);
         if (raw == null) continue;
         const { meta, body } = parseFrontmatter(raw);
         const description = meta.description
@@ -86,7 +85,7 @@ export async function discoverProjectContext(userId) {
         value.skills.push({
           name: meta.name || e.name,
           description,
-          path: path.join(dirRel, e.name, 'SKILL.md'),
+          path: path.posix.join(dirRel, e.name, 'SKILL.md'),
         });
       }
     }
@@ -100,8 +99,8 @@ export async function getProjectSkill(userId, name) {
   const ctx = await discoverProjectContext(userId);
   const s = (ctx.skills || []).find(x => x.name === String(name));
   if (!s) return null;
-  const root = await projectDir(userId);
-  const raw = await readCapped(path.join(root, s.path));
+  const backend = await projectBackend(userId);
+  const raw = await readCapped(backend, path.posix.join(backend.root, s.path));
   if (raw == null) return null;
   const { meta, body } = parseFrontmatter(raw);
   return {

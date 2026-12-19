@@ -84,7 +84,7 @@ complete reply. Tool steps stream in real time.
 | GET | `/api/tools` | `{tools, skills, providers}` - tool specs, skill list, provider registry |
 | GET | `/api/models` | `{models: [{id, name, provider}], default}` - selectable models |
 | GET | `/api/settings` | Own settings `{customPrompt?, ...}` |
-| PUT | `/api/settings` | Merge settings patch `{customPrompt?, projectPath?}` (≤8000 chars; projectPath must be an existing dir or null) |
+| PUT | `/api/settings` | Merge settings patch `{customPrompt?, projectPath?, ssh?}` (≤8000 chars; projectPath must be an existing dir or null; ssh = `{host,user?,port?,remotePath,identityFile?}` or null - when set, all workspace file/command tools and the terminal run on that SSH host via key auth) |
 | GET | `/api/fs/browse?path=` | List subdirectories of a server path (project picker) |
 | GET | `/api/integrations` | `{mcp, customTools, tools}` - MCP servers w/ status, custom tools, full registry |
 | POST | `/api/mcp/servers` | `{name, url, headers?}` → connect + register `mcp_*` tools |

@@ -23,3 +23,8 @@ fi
 if hash update-desktop-database 2>/dev/null; then
     update-desktop-database /usr/share/applications || true
 fi
+# Refresh the icon theme cache so the KABAYAN icon shows immediately instead
+# of a generic gear until the next login.
+if hash gtk-update-icon-cache 2>/dev/null; then
+    gtk-update-icon-cache -f -t /usr/share/icons/hicolor 2>/dev/null || true
+fi

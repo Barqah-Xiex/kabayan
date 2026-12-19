@@ -32,6 +32,7 @@ export interface ChatMessage {
 export interface Memory { id: string; kind: string; content: string; created_at: string; updated_at: string }
 
 export interface ToolInfo { name: string; description: string; parameters?: any; source?: string; permission?: string }
+export interface SshConfig { host: string; user?: string | null; port?: number; remotePath: string; identityFile?: string | null }
 export interface McpServerInfo { name: string; transport?: 'http' | 'stdio'; url?: string; command?: string; args?: string[]; cwd?: string; managed: 'env' | 'file'; state: string; tools: number; error?: string | null }
 export interface CustomToolInfo { name: string; description?: string; url: string; method?: string }
 export interface ModelInfo { id: string; name: string; provider: string }
@@ -66,8 +67,8 @@ export const api = {
   listMemories: () => req<{ memories: Memory[] }>('/api/memories'),
   addMemory: (content: string, kind = 'note') => req('/api/memories', { method: 'POST', body: JSON.stringify({ content, kind }) }),
   deleteMemory: (id: string) => req(`/api/memories/${id}`, { method: 'DELETE' }),
-  getSettings: () => req<{ settings: { customPrompt?: string; projectPath?: string | null; disabledTools?: string[]; maxIterations?: number | null; customProviders?: CustomProvider[] }; cwd?: string; defaultSystemPrompt?: string }>('/api/settings'),
-  saveSettings: (patch: { customPrompt?: string; projectPath?: string | null; disabledTools?: string[]; maxIterations?: number | null; customProviders?: CustomProvider[] }) =>
+  getSettings: () => req<{ settings: { customPrompt?: string; projectPath?: string | null; ssh?: SshConfig | null; disabledTools?: string[]; maxIterations?: number | null; customProviders?: CustomProvider[] }; cwd?: string; defaultSystemPrompt?: string }>('/api/settings'),
+  saveSettings: (patch: { customPrompt?: string; projectPath?: string | null; ssh?: SshConfig | null; disabledTools?: string[]; maxIterations?: number | null; customProviders?: CustomProvider[] }) =>
     req<{ settings: { customPrompt?: string; projectPath?: string | null; customProviders?: CustomProvider[] } }>('/api/settings', { method: 'PUT', body: JSON.stringify(patch) }),
   testProvider: (b: { baseUrl: string; apiKey?: string }) =>
     req<{ models: string[] }>('/api/providers/test', { method: 'POST', body: JSON.stringify(b) }),

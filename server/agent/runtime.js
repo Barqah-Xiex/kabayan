@@ -181,6 +181,7 @@ export async function runAgent({ userId, conversationId, userText, images = [], 
     let lengthContinues = 0;
     let intentNudges = 0;
     let readNudges = 0;
+    let truncatedCalls = 0;
     let readFileUsed = false;
     let pendingRead = null;
     const wantsShow = /(perlihat\w*|tampil\w*|lihat|show|print|dump|baca\w*|isi file|head\b)/i.test(String(userText));
@@ -287,6 +288,22 @@ export async function runAgent({ userId, conversationId, userText, images = [], 
             content: `Your tool_call was invalid${attempted ? ` ("${attempted}" is not a registered tool)` : ''}. `
               + (isMcp ? 'That MCP tool is unavailable - the MCP server may be disconnected; tell the user to check Integrations, or use a different approach. ' : '')
               + 'Use EXACTLY one tool from the available list with valid JSON, or answer normally without a tool_call block.\n\nContinue.',
+          });
+          continue;
+        }
+        // The provider cut the reply in the middle of a tool_call block -
+        // opening fence is there but it never closes, so parseToolCall found
+        // nothing and the raw protocol text would be stored as the "answer".
+        if (truncatedCalls < 2 && !signal?.aborted
+            && /```tool_call/.test(content) && !/```tool_call\s*[\s\S]*?```/.test(content)) {
+          truncatedCalls++;
+          emit({ type: 'delta', text: '\n\n↻ _Tool call terpotong - mengulang…_\n\n' });
+          messages.push({ role: 'assistant', content });
+          messages.push({
+            role: 'user',
+            content: 'Your previous reply was cut off in the middle of a tool_call block. '
+              + 'Emit the COMPLETE fenced block again now - opening ```tool_call, the full JSON args, '
+              + 'and the closing ``` - with valid JSON, then wait for the tool result.',
           });
           continue;
         }

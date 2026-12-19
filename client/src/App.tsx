@@ -9,7 +9,7 @@ import {
   api, streamChat, getToken, setToken, uploadFile,
   type User, type Conversation, type ChatMessage, type Memory, type ModelInfo, type FileEditEvent, type CommandEvent, type CustomProvider,
   type Attachment,
-  type McpServerInfo, type CustomToolInfo, type ToolInfo,
+  type McpServerInfo, type CustomToolInfo, type ToolInfo, type SshConfig,
 } from './api'
 
 // ---------- Desktop window chrome (Electron frameless) ----------
@@ -1214,6 +1214,9 @@ function ProjectModal({ open, onClose }: { open: boolean; onClose: () => void })
   const [mkdirOpen, setMkdirOpen] = useState(false)
   const [mkdirName, setMkdirName] = useState('')
   const [pwdOk, setPwdOk] = useState(false)
+  const [sshCur, setSshCur] = useState<SshConfig | null>(null)
+  const [sshForm, setSshForm] = useState({ host: '', user: '', port: '22', remotePath: '', identityFile: '' })
+  const [sshOpen, setSshOpen] = useState(false)
 
   const usePwd = () => {
     const p = cwd || cur
@@ -1240,6 +1243,12 @@ function ProjectModal({ open, onClose }: { open: boolean; onClose: () => void })
       setCurrent(r.settings.projectPath || null)
       setCwd(r.cwd || '')
       setManual(r.settings.projectPath || r.cwd || '')
+      const s = r.settings.ssh || null
+      setSshCur(s)
+      if (s) setSshForm({
+        host: s.host || '', user: s.user || '', port: String(s.port || 22),
+        remotePath: s.remotePath || '', identityFile: s.identityFile || '',
+      })
     }).catch(() => {})
     // start at home/sdcard-ish root instead of bare '/' (Android '/' is
     // mostly permission-denied system dirs)
@@ -1270,6 +1279,27 @@ function ProjectModal({ open, onClose }: { open: boolean; onClose: () => void })
     try {
       const r = await api.saveSettings({ projectPath: p })
       setCurrent(r.settings.projectPath || null)
+      setSaved(true)
+    } catch (e: any) { setError(e.message) }
+    finally { setBusy(false) }
+  }
+
+  const saveSsh = async (disconnect = false) => {
+    setBusy(true); setError(''); setSaved(false)
+    try {
+      const patch = disconnect ? { ssh: null } : {
+        ssh: {
+          host: sshForm.host.trim(),
+          user: sshForm.user.trim() || null,
+          port: Number(sshForm.port) || 22,
+          remotePath: sshForm.remotePath.trim(),
+          identityFile: sshForm.identityFile.trim() || null,
+        },
+      }
+      const r = await api.saveSettings(patch)
+      const s = (r.settings as any).ssh || null
+      setSshCur(s)
+      if (disconnect) setSshForm({ host: '', user: '', port: '22', remotePath: '', identityFile: '' })
       setSaved(true)
     } catch (e: any) { setError(e.message) }
     finally { setBusy(false) }
@@ -1363,6 +1393,44 @@ function ProjectModal({ open, onClose }: { open: boolean; onClose: () => void })
             </button>
           )}
           {saved && <span className="text-xs text-success">Saved</span>}
+        </div>
+        <div className="mt-4 border-t border-base-300 pt-3">
+          <button className="kx-btn kx-btn-ghost kx-btn-xs w-full justify-between" onClick={() => setSshOpen(o => !o)}>
+            <span>SSH remote workspace</span>
+            <span className="opacity-60">{sshCur ? `${sshCur.user ? sshCur.user + '@' : ''}${sshCur.host}:${sshCur.remotePath}` : (sshOpen ? '−' : '+')}</span>
+          </button>
+          {sshOpen && (
+            <div className="mt-2 space-y-1.5">
+              <p className="text-[11px] opacity-60 leading-snug">
+                Semua file tools, run_command, dan terminal berjalan di server SSH.
+                Butuh key-based auth yang sudah tersetup (BatchMode - tanpa prompt password).
+                {sshCur && ' Saat ini: '} {sshCur ? <span className="font-mono text-secondary">{sshCur.user ? sshCur.user + '@' : ''}{sshCur.host}:{sshCur.remotePath}</span> : 'belum diatur'}
+              </p>
+              <div className="grid grid-cols-2 gap-1.5">
+                <input className="kx-field text-xs font-mono" placeholder="host / IP" value={sshForm.host}
+                  onChange={e => setSshForm(f => ({ ...f, host: e.target.value }))} />
+                <input className="kx-field text-xs font-mono" placeholder="user (opsional)" value={sshForm.user}
+                  onChange={e => setSshForm(f => ({ ...f, user: e.target.value }))} />
+                <input className="kx-field text-xs font-mono" placeholder="port (22)" value={sshForm.port}
+                  onChange={e => setSshForm(f => ({ ...f, port: e.target.value }))} />
+                <input className="kx-field text-xs font-mono col-span-2" placeholder="/remote/project/path" value={sshForm.remotePath}
+                  onChange={e => setSshForm(f => ({ ...f, remotePath: e.target.value }))} />
+                <input className="kx-field text-xs font-mono col-span-2" placeholder="identity file (opsional, mis. /root/.ssh/id_ed25519)" value={sshForm.identityFile}
+                  onChange={e => setSshForm(f => ({ ...f, identityFile: e.target.value }))} />
+              </div>
+              <div className="flex gap-1.5 pt-1">
+                <button className="kx-btn kx-btn-dark kx-btn-xs" disabled={busy || !sshForm.host.trim() || !sshForm.remotePath.trim()}
+                  onClick={() => saveSsh(false)}>
+                  {sshCur ? 'Update SSH' : 'Connect via SSH'}
+                </button>
+                {sshCur && (
+                  <button className="kx-btn kx-btn-ghost kx-btn-xs" disabled={busy} onClick={() => saveSsh(true)}>
+                    Disconnect
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
         </div>
       </div>
     </div>

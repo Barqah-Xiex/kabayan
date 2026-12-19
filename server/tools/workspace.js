@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { exec } from 'node:child_process';
+import { exec, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { registerTool } from './registry.js';
 import { unifiedDiff } from '../diff.js';
@@ -10,6 +10,11 @@ import * as store from '../storage/service.js';
 // Workspace tools - file operations sandboxed to workspaces/{userId}/.
 // The agent can only touch files inside the caller's own workspace;
 // all paths are resolved and checked against traversal.
+//
+// Two backends exist: "local" (the filesystem under projectDir) and "ssh"
+// (a remote host reached through the system `ssh` binary - key auth only,
+// BatchMode so password prompts can never hang a tool call). Chat
+// "@uploads/..." attachments always stay on the local backend.
 
 const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const WORKSPACES = process.env.KABAYAN_WORKSPACES || path.join(PROJECT_ROOT, 'workspaces');
@@ -22,9 +27,416 @@ function workspaceDir(userId) {
   return path.join(WORKSPACES, String(userId).replace(/[^a-zA-Z0-9_-]/g, '_'));
 }
 
+// ---------- SSH plumbing ----------
+
+export function shellQuote(s) {
+  return `'${String(s).replace(/'/g, `'\\''`)}'`;
+}
+
+// Validate/normalize a user-supplied ssh config. Returns null when empty.
+export function normalizeSsh(input) {
+  if (input == null || input === '') return null;
+  const host = String(input.host || '').trim().slice(0, 253);
+  const remotePath = String(input.remotePath || '').trim().slice(0, 500);
+  if (!host || !remotePath) throw new Error('ssh.host and ssh.remotePath are required');
+  if (/[\s\x00-\x1f]/.test(host)) throw new Error('ssh.host must be a hostname or IP');
+  if (!remotePath.startsWith('/') && !remotePath.startsWith('~')) {
+    throw new Error('ssh.remotePath must be absolute (or start with ~)');
+  }
+  const port = Number(input.port) || 22;
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('ssh.port must be 1-65535');
+  const user = String(input.user || '').trim().slice(0, 64);
+  if (/[\s\x00-\x1f]/.test(user)) throw new Error('ssh.user must not contain spaces');
+  const identityFile = String(input.identityFile || '').trim().slice(0, 300);
+  return {
+    host,
+    user: user || null,
+    port,
+    remotePath: remotePath.startsWith('/') ? path.posix.normalize(remotePath) : remotePath,
+    identityFile: identityFile || null,
+  };
+}
+
+async function sshProfile(userId) {
+  try {
+    const s = await store.getUserSettings(userId);
+    const ssh = s?.ssh;
+    if (!ssh || typeof ssh !== 'object' || !ssh.host || !ssh.remotePath) return null;
+    return normalizeSsh(ssh);
+  } catch { return null; }
+}
+
+// argv for the system ssh client: options, destination, optional remote cmd.
+export function sshArgv(profile, remoteCmd, { pty = false } = {}) {
+  const args = [
+    '-o', 'BatchMode=yes',
+    '-o', 'StrictHostKeyChecking=accept-new',
+    '-o', 'ConnectTimeout=10',
+    '-o', 'ServerAliveInterval=15',
+    '-o', 'ServerAliveCountMax=2',
+    '-p', String(profile.port || 22),
+  ];
+  if (pty) args.push('-tt');
+  if (profile.identityFile) args.push('-i', profile.identityFile);
+  args.push(profile.user ? `${profile.user}@${profile.host}` : profile.host);
+  if (remoteCmd != null) args.push(remoteCmd);
+  return args;
+}
+
+// Run one remote command string through ssh. Resolves (never rejects) with
+// {code, stdout, stderr, timedOut, durationMs}; local kill sets timedOut.
+function sshRun(profile, remoteCmd, { input, timeoutMs = 30000, maxBytes = 4 * 1024 * 1024 } = {}) {
+  return new Promise((resolve) => {
+    const started = Date.now();
+    let p;
+    try {
+      p = spawn('ssh', sshArgv(profile, remoteCmd), { stdio: ['pipe', 'pipe', 'pipe'] });
+    } catch (e) {
+      return resolve({ code: 127, stdout: '', stderr: `ssh spawn failed: ${e.message}`, timedOut: false, durationMs: 0 });
+    }
+    const outChunks = [];
+    const errChunks = [];
+    let outLen = 0;
+    let settled = false;
+    const finish = (code, timedOut) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({
+        code,
+        timedOut: !!timedOut,
+        stdout: Buffer.concat(outChunks).toString('utf8'),
+        stderr: Buffer.concat(errChunks).toString('utf8'),
+        durationMs: Date.now() - started,
+      });
+    };
+    const timer = setTimeout(() => {
+      try { p.kill('SIGKILL'); } catch {}
+      finish(-1, true);
+    }, timeoutMs);
+    timer.unref?.();
+    p.stdout.on('data', d => { outLen += d.length; if (outLen <= maxBytes) outChunks.push(d); });
+    p.stderr.on('data', d => { if (Buffer.concat(errChunks).length < 256 * 1024) errChunks.push(d); });
+    p.on('error', e => { errChunks.push(Buffer.from(String(e.message || e))); finish(127, false); });
+    p.on('close', code => finish(code ?? -1, false));
+    if (input != null) p.stdin.write(input);
+    p.stdin.end();
+  });
+}
+
+// Remote capability probe, cached per connection profile.
+const sshCaps = new Map();
+async function remoteCaps(profile) {
+  const key = `${profile.user || ''}@${profile.host}:${profile.port}|${profile.identityFile || ''}`;
+  if (!sshCaps.has(key)) {
+    const r = await sshRun(profile,
+      'command -v timeout >/dev/null 2>&1 && echo KX_TO; command -v bash >/dev/null 2>&1 && echo KX_BASH',
+      { timeoutMs: 20000 });
+    sshCaps.set(key, {
+      timeout: r.stdout.includes('KX_TO'),
+      bash: r.stdout.includes('KX_BASH'),
+    });
+  }
+  return sshCaps.get(key);
+}
+
+// Expand a leading ~ in remotePath via the remote $HOME (cached).
+const sshRootCache = new Map();
+async function resolveSshRoot(profile) {
+  const key = `${profile.user || ''}@${profile.host}:${profile.port}|${profile.remotePath}`;
+  if (sshRootCache.has(key)) return sshRootCache.get(key);
+  let root = profile.remotePath;
+  if (root === '~' || root.startsWith('~/')) {
+    const r = await sshRun(profile, 'printf %s "$HOME"', { timeoutMs: 15000 });
+    const home = r.stdout.trim();
+    if (r.code === 0 && home.startsWith('/')) root = home + root.slice(1);
+  }
+  root = path.posix.normalize(root.startsWith('/') ? root : `/${root}`);
+  sshRootCache.set(key, root);
+  return root;
+}
+
+// ---------- Backends ----------
+// Each backend exposes: kind, root, stat, readFile, writeFile, mkdir,
+// readdir, listTree, search, exec. Paths are POSIX-style absolute strings.
+
+function localBackend(root) {
+  return {
+    kind: 'local',
+    root,
+    async stat(abs) {
+      try {
+        const st = await fs.stat(abs);
+        return { file: st.isFile(), dir: st.isDirectory(), size: st.size };
+      } catch { return null; }
+    },
+    async readFile(abs) {
+      try {
+        const st = await fs.stat(abs);
+        if (!st.isFile()) return null;
+        if (st.size > MAX_FILE_BYTES) throw new Error(`File too large (>${MAX_FILE_BYTES / 1024}KB)`);
+        return await fs.readFile(abs, 'utf8');
+      } catch (e) {
+        if (e.code === 'ENOENT') return null;
+        throw e;
+      }
+    },
+    async writeFile(abs, content) {
+      await fs.mkdir(path.dirname(abs), { recursive: true });
+      await fs.writeFile(abs, content, 'utf8');
+    },
+    async mkdir(abs) {
+      await fs.mkdir(abs, { recursive: true }).catch(() => {});
+    },
+    async readdir(abs) {
+      try {
+        return (await fs.readdir(abs, { withFileTypes: true }))
+          .map(e => ({ name: e.name, dir: e.isDirectory() }));
+      } catch { return []; }
+    },
+    async listTree(abs, prefix) {
+      const out = [];
+      // List all siblings of a directory BEFORE descending into subdirs, so a
+      // huge subdir (e.g. client/) can't exhaust MAX_LIST and hide root files.
+      async function walk(d, pfx, depth) {
+        if (depth > 4 || out.length >= MAX_LIST) return;
+        let ents;
+        try { ents = await fs.readdir(d, { withFileTypes: true }); } catch { return; }
+        const subs = [];
+        for (const e of ents.sort((x, y) => x.name.localeCompare(y.name))) {
+          if (out.length >= MAX_LIST) break;
+          if (e.name === 'node_modules' || e.name === '.git') continue;
+          if (e.name.startsWith('.') && e.name !== '.env.example') continue;
+          const a = path.join(d, e.name);
+          const rp = pfx ? `${pfx}/${e.name}` : e.name;
+          if (e.isDirectory()) {
+            out.push({ path: rp + '/', type: 'dir' });
+            subs.push([a, rp]);
+          } else {
+            const st = await fs.stat(a).catch(() => null);
+            out.push({ path: rp, type: 'file', size: st?.size ?? 0 });
+          }
+        }
+        for (const [a, rp] of subs) {
+          if (out.length >= MAX_LIST) break;
+          await walk(a, rp, depth + 1);
+        }
+      }
+      await walk(abs, prefix, 0);
+      return out;
+    },
+    async search(abs, query, regex) {
+      let re = null;
+      if (regex) {
+        try { re = new RegExp(query, 'i'); } catch { throw new Error('Invalid regex'); }
+      }
+      const q = String(query).toLowerCase();
+      const matches = [];
+      async function walk(d) {
+        if (matches.length >= 50) return;
+        let ents;
+        try { ents = await fs.readdir(d, { withFileTypes: true }); } catch { return; }
+        for (const e of ents) {
+          if (matches.length >= 50) break;
+          const a = path.join(d, e.name);
+          if (e.isDirectory()) {
+            if (e.name !== 'node_modules' && !e.name.startsWith('.')) await walk(a);
+          } else {
+            const st = await fs.stat(a).catch(() => null);
+            if (!st || st.size > MAX_FILE_BYTES) continue;
+            const content = await fs.readFile(a, 'utf8').catch(() => null);
+            if (content === null) continue;
+            const relPath = path.relative(root, a).split(path.sep).join('/');
+            const lines = content.split('\n');
+            for (let i = 0; i < lines.length && matches.length < 50; i++) {
+              const hit = re ? re.test(lines[i]) : lines[i].toLowerCase().includes(q);
+              if (hit) matches.push({ path: relPath, line: i + 1, text: lines[i].slice(0, 300) });
+            }
+          }
+        }
+      }
+      await walk(abs);
+      return { matches, truncated: matches.length >= 50 };
+    },
+    exec(command, cwd, timeoutMs) {
+      const timeout = Math.min(Math.max(timeoutMs || 30000, 1000), 120000);
+      const started = Date.now();
+      return new Promise((resolve) => {
+        exec(command, {
+          cwd,
+          timeout,
+          maxBuffer: 256 * 1024,
+          env: { ...process.env, HOME: process.env.HOME || os.homedir(), USER: process.env.USER || os.userInfo().username, WORKSPACE: cwd },
+        }, (err, stdout, stderr) => {
+          const durationMs = Date.now() - started;
+          const timedOut = !!(err && err.killed);
+          const exitCode = err ? (typeof err.code === 'number' ? err.code : 1) : 0;
+          const output = [stdout, stderr].filter(Boolean).join('\n').slice(0, 100_000) || '(no output)';
+          resolve({ exitCode, timedOut, durationMs, output: output.slice(0, 30_000) });
+        });
+      });
+    },
+  };
+}
+
+function sshBackend(profile, root) {
+  const R = (cmd, opts) => sshRun(profile, cmd, opts);
+  return {
+    kind: 'ssh',
+    root,
+    profile,
+    async stat(abs) {
+      const r = await R(
+        `f=${shellQuote(abs)}; if [ -f "$f" ]; then echo "F $(wc -c <"$f" 2>/dev/null || echo 0)"; ` +
+        `elif [ -d "$f" ]; then echo D; elif [ -e "$f" ]; then echo O; else echo M; fi`,
+        { timeoutMs: 20000 });
+      const line = r.stdout.trim();
+      if (line.startsWith('F ')) return { file: true, dir: false, size: parseInt(line.slice(2), 10) || 0 };
+      if (line === 'D') return { file: false, dir: true, size: 0 };
+      if (line === 'O') return { file: false, dir: false, size: 0 };
+      return null;
+    },
+    async readFile(abs) {
+      const r = await R(
+        `f=${shellQuote(abs)}; [ -f "$f" ] || exit 44; ` +
+        `s=$(wc -c <"$f" 2>/dev/null || echo 0); [ "$s" -le ${MAX_FILE_BYTES} ] || exit 45; cat -- "$f"`,
+        { timeoutMs: 60000 });
+      if (r.code === 44) return null;
+      if (r.code === 45) throw new Error(`File too large (>${MAX_FILE_BYTES / 1024}KB)`);
+      if (r.code !== 0) {
+        if (/no such file|not found|does not exist/i.test(r.stderr)) return null;
+        throw new Error(`ssh read failed: ${(r.stderr || `exit ${r.code}`).slice(0, 300)}`);
+      }
+      return r.stdout;
+    },
+    async writeFile(abs, content) {
+      const d = path.posix.dirname(abs);
+      const r = await R(`mkdir -p ${shellQuote(d)} && cat > ${shellQuote(abs)}`, { input: content, timeoutMs: 120000 });
+      if (r.code !== 0) throw new Error(`ssh write failed: ${(r.stderr || `exit ${r.code}`).slice(0, 300)}`);
+    },
+    async mkdir(abs) {
+      await R(`mkdir -p ${shellQuote(abs)}`, { timeoutMs: 30000 });
+    },
+    async readdir(abs) {
+      // GNU find first (single roundtrip, typed output); fall back to ls -1Ap
+      // (trailing '/' marks directories) for non-GNU systems.
+      const r = await R(
+        `cd ${shellQuote(abs)} && find . -mindepth 1 -maxdepth 1 -printf '%y\\t%f\\n' 2>/dev/null`,
+        { timeoutMs: 20000 });
+      const out = [];
+      if (r.code === 0) {
+        for (const line of r.stdout.split('\n')) {
+          if (!line) continue;
+          const tab = line.indexOf('\t');
+          if (tab < 0) continue;
+          const type = line[0];
+          const name = line.slice(tab + 1);
+          if (!name || name === '.' || name === '..') continue;
+          out.push({ name, dir: type === 'd' });
+        }
+        return out;
+      }
+      const r2 = await R(`cd ${shellQuote(abs)} && ls -1Ap 2>/dev/null`, { timeoutMs: 20000 });
+      if (r2.code !== 0) return [];
+      for (const line of r2.stdout.split('\n')) {
+        if (!line || line === '.' || line === '..') continue;
+        if (line.endsWith('/')) out.push({ name: line.slice(0, -1), dir: true });
+        else out.push({ name: line, dir: false });
+      }
+      return out;
+    },
+    async listTree(abs, prefix) {
+      const caps = await remoteCaps(profile);
+      const t = caps.timeout ? 'timeout 30 ' : '';
+      // find -printf is GNU; on systems without it the command fails and we
+      // degrade to an empty listing rather than a wrong one.
+      const r = await R(
+        `${t}find ${shellQuote(abs)} -mindepth 1 -maxdepth 6 ` +
+        `\\( -name node_modules -o -name .git -o -name '.*' ! -name '.env.example' \\) -prune ` +
+        `-o -printf '%y\\t%s\\t%P\\n' 2>/dev/null | head -3000`,
+        { timeoutMs: 45000 });
+      if (r.code !== 0 && r.stdout.trim() === '') return [];
+      const out = [];
+      for (const line of r.stdout.split('\n')) {
+        if (!line) continue;
+        const p1 = line.indexOf('\t');
+        const p2 = line.indexOf('\t', p1 + 1);
+        if (p1 < 0 || p2 < 0) continue;
+        const type = line[0];
+        const rel = line.slice(p2 + 1);
+        if (!rel || rel === '.') continue;
+        const rp = prefix ? `${prefix}/${rel}` : rel;
+        out.push(type === 'd'
+          ? { path: rp + '/', type: 'dir' }
+          : { path: rp, type: 'file', size: parseInt(line.slice(p1 + 1, p2), 10) || 0 });
+      }
+      // Shallow entries first (approximation of the local sibling-first walk).
+      out.sort((a, b) => {
+        const da = a.path.split('/').length, db = b.path.split('/').length;
+        return da - db || a.path.localeCompare(b.path);
+      });
+      return out;
+    },
+    async search(abs, query, regex) {
+      if (regex) {
+        try { new RegExp(query, 'i'); } catch { throw new Error('Invalid regex'); }
+      }
+      const caps = await remoteCaps(profile);
+      const flag = regex ? 'rInE' : 'rInF';
+      const t = caps.timeout ? 'timeout 25 ' : '';
+      const baseRel = path.posix.relative(root, abs);
+      // grep "$PWD" instead of "." - exclude-dir '.*' would otherwise match the
+      // "." start dir itself and skip the whole tree. Output paths come back
+      // absolute, so strip the abs prefix to get repo-relative paths.
+      const r = await R(
+        `cd ${shellQuote(abs)} && ${t}grep -${flag} --exclude-dir=node_modules --exclude-dir=.git ` +
+        `--exclude-dir='.*' -e ${shellQuote(query)} "$PWD" 2>/dev/null | head -60`,
+        { timeoutMs: 40000 });
+      const prefix = abs.endsWith('/') ? abs : `${abs}/`;
+      const matches = [];
+      for (const line of r.stdout.split('\n')) {
+        if (matches.length >= 50) break;
+        if (!line.startsWith(prefix)) continue;
+        const m = line.slice(prefix.length).match(/^(.+?):(\d+):([\s\S]*)$/);
+        if (!m) continue;
+        const rel = baseRel && baseRel !== '.' ? `${baseRel}/${m[1]}` : m[1];
+        matches.push({ path: rel, line: parseInt(m[2], 10) || 0, text: m[3].slice(0, 300) });
+      }
+      return { matches, truncated: matches.length >= 50 };
+    },
+    async exec(command, cwd, timeoutMs) {
+      const caps = await remoteCaps(profile);
+      const timeout = Math.min(Math.max(timeoutMs || 30000, 1000), 120000);
+      const sec = Math.max(1, Math.ceil(timeout / 1000));
+      const shell = caps.bash ? 'bash -c' : 'sh -c';
+      const inner = caps.timeout ? `timeout ${sec} ${shell} ${shellQuote(command)}` : `${shell} ${shellQuote(command)}`;
+      const r = await R(`cd ${shellQuote(cwd)} && ${inner}`, { timeoutMs: timeout + 15000, maxBytes: 1024 * 1024 });
+      const timedOut = r.timedOut || r.code === 124;
+      const exitCode = timedOut ? 124 : (r.code ?? 1);
+      const output = (r.stdout + (r.stderr ? `\n${r.stderr}` : '')).slice(0, 100_000) || '(no output)';
+      return { exitCode, timedOut, durationMs: r.durationMs, output: output.slice(0, 30_000) };
+    },
+  };
+}
+
+// The user's project backend: SSH when settings.ssh is configured, otherwise
+// the local filesystem under projectDir().
+export async function projectBackend(userId) {
+  const ssh = await sshProfile(userId);
+  if (ssh) return sshBackend(ssh, await resolveSshRoot(ssh));
+  return localBackend(await projectDir(userId));
+}
+
 // The user's project root: settings.projectPath if it points at a real
-// directory, otherwise the per-user sandbox workspace.
+// directory, otherwise the per-user sandbox workspace. For SSH workspaces
+// this returns a display label ("user@host:/remote/path") - use
+// projectBackend() for actual file/command operations.
 export async function projectDir(userId) {
+  const ssh = await sshProfile(userId);
+  if (ssh) {
+    const root = await resolveSshRoot(ssh).catch(() => ssh.remotePath);
+    return `${ssh.user ? `${ssh.user}@` : ''}${ssh.host}:${root}`;
+  }
   try {
     const s = await store.getUserSettings(userId);
     const p = s?.projectPath;
@@ -46,31 +458,24 @@ export function uploadDir(userId) {
 // Resolve a user-supplied relative path inside the project root.
 async function safePath(userId, rel) {
   const clean = String(rel || '.').replace(/\\/g, '/');
-  if (clean.includes('..') || clean.startsWith('/')) throw new Error('Path must stay inside the project');
+  if (clean.includes('..') || clean.startsWith('/') || clean.includes('\0')) {
+    throw new Error('Path must stay inside the project');
+  }
   if (clean.startsWith('@uploads/')) {
     const root = uploadDir(userId);
     const abs = path.resolve(root, clean.slice('@uploads/'.length));
     if (abs !== root && !abs.startsWith(root + path.sep)) throw new Error('Path escapes the uploads dir');
-    await fs.mkdir(root, { recursive: true });
-    return { abs, root };
+    const backend = localBackend(root);
+    await backend.mkdir(root);
+    return { abs, root, backend };
   }
-  const dir = await projectDir(userId);
-  const abs = path.resolve(dir, clean);
-  if (abs !== dir && !abs.startsWith(dir + path.sep)) throw new Error('Path escapes the project');
-  await fs.mkdir(dir, { recursive: true });
-  return { abs, root: dir };
-}
-
-async function readIfExists(abs) {
-  try {
-    const st = await fs.stat(abs);
-    if (!st.isFile()) return null;
-    if (st.size > MAX_FILE_BYTES) throw new Error(`File too large (>${MAX_FILE_BYTES / 1024}KB)`);
-    return await fs.readFile(abs, 'utf8');
-  } catch (e) {
-    if (e.code === 'ENOENT') return null;
-    throw e;
+  const backend = await projectBackend(userId);
+  const abs = path.posix.normalize(path.posix.join(backend.root, clean));
+  if (abs !== backend.root && !abs.startsWith(backend.root === '/' ? '/' : backend.root + '/')) {
+    throw new Error('Path escapes the project');
   }
+  await backend.mkdir(backend.root);
+  return { abs, root: backend.root, backend };
 }
 
 // Tracks which files were actually read via read_file, per user, so write_file
@@ -90,7 +495,7 @@ function wasRead(userId, abs) {
 }
 
 function emitFile(ctx, root, abs, action, oldText, newText) {
-  const rel = path.relative(root, abs).split(path.sep).join('/');
+  const rel = path.posix.relative(root, abs);
   const diff = unifiedDiff(oldText ?? '', newText ?? '');
   ctx.emit?.({ type: 'file', path: rel, action, diff });
   return { path: rel, action, added: diff.added, removed: diff.removed };
@@ -104,43 +509,19 @@ registerTool({
     properties: { path: { type: 'string' } },
   },
   handler: async ({ path: rel = '.' }, { userId }) => {
-    const { abs: dir } = await safePath(userId, rel);
-    const out = [];
-    // List all siblings of a directory BEFORE descending into subdirs, so a
-    // huge subdir (e.g. client/) can't exhaust MAX_LIST and hide root files.
-    async function walk(d, prefix, depth) {
-      if (depth > 4 || out.length >= MAX_LIST) return;
-      let ents;
-      try { ents = await fs.readdir(d, { withFileTypes: true }); } catch { return; }
-      const subs = [];
-      for (const e of ents.sort((x, y) => x.name.localeCompare(y.name))) {
-        if (out.length >= MAX_LIST) break;
-        if (e.name === 'node_modules' || e.name === '.git') continue;
-        if (e.name.startsWith('.') && e.name !== '.env.example') continue;
-        const abs = path.join(d, e.name);
-        const relPath = prefix ? `${prefix}/${e.name}` : e.name;
-        if (e.isDirectory()) {
-          out.push({ path: relPath + '/', type: 'dir' });
-          subs.push([abs, relPath]);
-        } else {
-          const st = await fs.stat(abs).catch(() => null);
-          out.push({ path: relPath, type: 'file', size: st?.size ?? 0 });
-        }
-      }
-      for (const [a, rp] of subs) {
-        if (out.length >= MAX_LIST) break;
-        await walk(a, rp, depth + 1);
-      }
-    }
-    await walk(dir, rel === '.' ? '' : String(rel).replace(/\/+$/, ''), 0);
+    const { abs: dir, root, backend } = await safePath(userId, rel);
+    const prefix = rel === '.' ? '' : String(rel).replace(/\/+$/, '');
+    const found = await backend.listTree(dir, prefix);
+    const entries = found.slice(0, MAX_LIST);
+    const truncated = found.length > MAX_LIST;
     let outJson = '';
-    try { outJson = JSON.stringify({ root: rel, entries: out, truncated: out.length >= MAX_LIST }); } catch {}
+    try { outJson = JSON.stringify({ root: rel, entries, truncated }); } catch {}
     if (outJson.length > MAX_LIST_CHARS) {
       // Serialized listing too big for the model's context - cut entries and
       // tell it to narrow the path instead of dumping everything.
       const kept = [];
       let size = 80;
-      for (const e of out) {
+      for (const e of entries) {
         const s = JSON.stringify(e).length + 1;
         if (size + s > MAX_LIST_CHARS) break;
         kept.push(e); size += s;
@@ -152,7 +533,7 @@ registerTool({
         note: `Listing truncated to ${kept.length} entries (~${MAX_LIST_CHARS / 1024}KB limit). Use a narrower path or search_files instead of listing everything.`,
       };
     }
-    return { root: rel, entries: out, truncated: out.length >= MAX_LIST };
+    return { root: rel, entries, truncated };
   },
 });
 
@@ -169,15 +550,15 @@ registerTool({
   },
   handler: async ({ path: rel, offset, limit }, ctx) => {
     const { userId } = ctx;
-    const { abs } = await safePath(userId, rel);
-    let content = await readIfExists(abs);
+    const { abs, backend } = await safePath(userId, rel);
+    let content = await backend.readFile(abs);
     let readAbs = abs;
     // Models sometimes drop the "@" from "@uploads/..." paths - retry inside
     // the uploads dir before declaring the file missing.
     if (content === null && !String(rel).startsWith('@uploads/')) {
       const stripped = String(rel).replace(/^uploads\//, '');
       const up = await safePath(userId, `@uploads/${stripped}`);
-      content = await readIfExists(up.abs);
+      content = await up.backend.readFile(up.abs);
       if (content !== null) readAbs = up.abs;
     }
     if (content === null) throw new Error(`File not found: ${rel}`);
@@ -218,13 +599,12 @@ registerTool({
   },
   handler: async ({ path: rel, content }, ctx) => {
     const { userId } = ctx;
-    const { abs, root } = await safePath(userId, rel);
-    const oldText = await readIfExists(abs);
+    const { abs, root, backend } = await safePath(userId, rel);
+    const oldText = await backend.readFile(abs);
     if (oldText !== null && !wasRead(userId, abs)) {
       throw new Error(`Refusing to overwrite existing file "${rel}" - it has not been read yet. Call read_file on it first, or use edit_file for a targeted change.`);
     }
-    await fs.mkdir(path.dirname(abs), { recursive: true });
-    await fs.writeFile(abs, content, 'utf8');
+    await backend.writeFile(abs, content);
     const info = emitFile(ctx, root, abs, oldText === null ? 'create' : 'write', oldText ?? '', content);
     return { ...info, bytes: Buffer.byteLength(content) };
   },
@@ -246,8 +626,8 @@ registerTool({
   },
   handler: async ({ path: rel, old_string, new_string, replace_all }, ctx) => {
     const { userId } = ctx;
-    const { abs, root } = await safePath(userId, rel);
-    const oldText = await readIfExists(abs);
+    const { abs, root, backend } = await safePath(userId, rel);
+    const oldText = await backend.readFile(abs);
     if (oldText === null) throw new Error(`File not found: ${rel}`);
     const count = oldText.split(old_string).length - 1;
     if (count === 0) throw new Error('old_string not found in file');
@@ -255,7 +635,7 @@ registerTool({
     const newText = replace_all
       ? oldText.split(old_string).join(new_string)
       : oldText.replace(old_string, new_string);
-    await fs.writeFile(abs, newText, 'utf8');
+    await backend.writeFile(abs, newText);
     const info = emitFile(ctx, root, abs, 'edit', oldText, newText);
     return { ...info, replacements: replace_all ? count : 1 };
   },
@@ -274,38 +654,9 @@ registerTool({
     },
   },
   handler: async ({ query, regex, path: rel = '.' }, { userId }) => {
-    const { abs: base, root } = await safePath(userId, rel);
-    let re = null;
-    if (regex) {
-      try { re = new RegExp(query, 'i'); } catch { throw new Error('Invalid regex'); }
-    }
-    const q = String(query).toLowerCase();
-    const matches = [];
-    async function walk(d) {
-      if (matches.length >= 50) return;
-      let ents;
-      try { ents = await fs.readdir(d, { withFileTypes: true }); } catch { return; }
-      for (const e of ents) {
-        if (matches.length >= 50) break;
-        const abs = path.join(d, e.name);
-        if (e.isDirectory()) {
-          if (e.name !== 'node_modules' && !e.name.startsWith('.')) await walk(abs);
-        } else {
-          const st = await fs.stat(abs).catch(() => null);
-          if (!st || st.size > MAX_FILE_BYTES) continue;
-          const content = await fs.readFile(abs, 'utf8').catch(() => null);
-          if (content === null) continue;
-          const relPath = path.relative(root, abs).split(path.sep).join('/');
-          const lines = content.split('\n');
-          for (let i = 0; i < lines.length && matches.length < 50; i++) {
-            const hit = re ? re.test(lines[i]) : lines[i].toLowerCase().includes(q);
-            if (hit) matches.push({ path: relPath, line: i + 1, text: lines[i].slice(0, 300) });
-          }
-        }
-      }
-    }
-    await walk(base);
-    return { query, matches, truncated: matches.length >= 50 };
+    const { abs: base, backend } = await safePath(userId, rel);
+    const { matches, truncated } = await backend.search(base, query, regex);
+    return { query, matches, truncated };
   },
 });
 
@@ -324,28 +675,15 @@ registerTool({
   },
   handler: async ({ command, timeout_ms }, ctx) => {
     const { userId } = ctx;
-    const { abs: dir } = await safePath(userId, '.');
+    const { abs: dir, backend } = await safePath(userId, '.');
     const timeout = Math.min(Math.max(timeout_ms || 30000, 1000), 120000);
     ctx.emit?.({ type: 'command', command, status: 'running' });
-    const started = Date.now();
-    return await new Promise((resolve) => {
-      exec(command, {
-        cwd: dir,
-        timeout,
-        maxBuffer: 256 * 1024,
-        env: { ...process.env, HOME: process.env.HOME || os.homedir(), USER: process.env.USER || os.userInfo().username, WORKSPACE: dir },
-      }, (err, stdout, stderr) => {
-        const durationMs = Date.now() - started;
-        const timedOut = !!(err && err.killed);
-        const exitCode = err ? (typeof err.code === 'number' ? err.code : 1) : 0;
-        const output = [stdout, stderr].filter(Boolean).join('\n').slice(0, 100_000) || '(no output)';
-        ctx.emit?.({
-          type: 'command', command,
-          status: timedOut ? 'error' : exitCode === 0 ? 'done' : 'error',
-          output, exitCode, durationMs, timedOut,
-        });
-        resolve({ command, exitCode, timedOut, durationMs, output: output.slice(0, 30_000) });
-      });
+    const result = await backend.exec(command, dir, timeout);
+    ctx.emit?.({
+      type: 'command', command,
+      status: result.timedOut ? 'error' : result.exitCode === 0 ? 'done' : 'error',
+      output: result.output, exitCode: result.exitCode, durationMs: result.durationMs, timedOut: result.timedOut,
     });
+    return { command, ...result };
   },
 });

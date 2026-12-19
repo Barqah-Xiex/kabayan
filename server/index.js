@@ -16,7 +16,7 @@ import { listSkills, getSkill, saveSkill, deleteSkill } from './skills/index.js'
 import './tools/builtin.js'; // register built-in tools
 import './tools/app.js'; // register app-control tools (settings, skills)
 import './tools/workspace.js'; // register workspace file tools
-import { projectDir, uploadDir } from './tools/workspace.js';
+import { projectDir, uploadDir, normalizeSsh } from './tools/workspace.js';
 import { loadSkills, registerSkillTools } from './skills/index.js';
 import { discoverProjectContext, getProjectSkill } from './skills/project.js';
 import { initMcp, listMcpServers, addMcpServer, removeMcpServer, reconnectMcpServer } from './mcp/index.js';
@@ -446,6 +446,13 @@ route('PUT', '/api/settings', async (req, res, body, params, auth) => {
       patch.maxIterations = Math.min(Math.floor(n), 100);
     }
   }
+  if (body.ssh !== undefined) {
+    try {
+      patch.ssh = normalizeSsh(body.ssh);
+    } catch (e) {
+      throw httpError(400, e.message);
+    }
+  }
   if (body.customProviders !== undefined) {
     if (!Array.isArray(body.customProviders)) throw httpError(400, 'customProviders must be an array');
     const seen = new Set();
@@ -471,9 +478,11 @@ route('PUT', '/api/settings', async (req, res, body, params, auth) => {
   }
   const prev = await store.getUserSettings(auth.user.id);
   const projectChanged = body.projectPath !== undefined && (prev?.projectPath || null) !== (patch.projectPath ?? prev?.projectPath ?? null);
+  const sshChanged = body.ssh !== undefined &&
+    JSON.stringify(prev?.ssh || null) !== JSON.stringify(patch.ssh ?? null);
   const settings = await store.updateUserSettings(auth.user.id, patch);
   // Project root changed - existing PTY sessions still sit in the old cwd.
-  if (projectChanged) killUserSessions(auth.user.id);
+  if (projectChanged || sshChanged) killUserSessions(auth.user.id);
   sendJson(res, 200, { settings });
 });
 
