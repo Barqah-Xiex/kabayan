@@ -20,7 +20,9 @@ type DeskBridge = {
   isMaximized: () => Promise<boolean>
   onMaximizeChange: (cb: (v: boolean) => void) => () => void
   checkUpdate: () => Promise<string>
-  onUpdateProgress: (cb: (e: { stage: string; received?: number; total?: number; percent?: number }) => void) => () => void
+  installUpdate: () => Promise<boolean>
+  updateState: () => Promise<{ version: string } | null>
+  onUpdateProgress: (cb: (e: { stage: string; received?: number; total?: number; percent?: number; version?: string }) => void) => () => void
 }
 const deskBridge = (): DeskBridge | null => (window as any).kabayanDesktop || null
 
@@ -259,6 +261,7 @@ function Sidebar(props: {
   onOpenPersona: () => void
   onOpenProviders: () => void
   onOpenProject: () => void
+  onOpenSsh: () => void
   onOpenIntegrations: () => void
   onOpenSkills: () => void
   onOpenGuide: () => void
@@ -292,18 +295,34 @@ function Sidebar(props: {
     finally { setHistBusy(false) }
   }
   const [usage, setUsage] = useState<{ requests?: number; totalTokens?: number; limit?: { remaining?: number } } | null>(null)
-  const [upd, setUpd] = useState<{ stage: string; percent: number } | null>(null)
+  const [upd, setUpd] = useState<{ stage: string; percent: number; version?: string } | null>(null)
   useEffect(() => {
     api.usage().then(r => setUsage(r.usage)).catch(() => {})
   }, [])
   useEffect(() => {
     const d = deskBridge()
     if (!d?.onUpdateProgress) return
+    // A postponed update is re-announced on every app start.
+    d.updateState?.().then(s => {
+      if (s?.version) setUpd({ stage: 'ready', percent: -1, version: s.version })
+    }).catch(() => {})
     return d.onUpdateProgress((e) => {
-      if (e.stage === 'download' || e.stage === 'install') setUpd({ stage: e.stage, percent: e.percent ?? -1 })
-      else setUpd(null)
+      if (e.stage === 'download' || e.stage === 'install') {
+        setUpd({ stage: e.stage, percent: e.percent ?? -1 })
+      } else if (e.stage === 'ready') {
+        setUpd({ stage: 'ready', percent: -1, version: e.version })
+      } else {
+        setUpd(u => (u?.stage === 'ready' ? u : null))
+      }
     })
   }, [])
+  // "Ready" toast auto-dismisses after 5s; the payload stays on disk so the
+  // notification comes back on the next launch if the user postpones.
+  useEffect(() => {
+    if (upd?.stage !== 'ready') return
+    const t = setTimeout(() => setUpd(u => (u?.stage === 'ready' ? null : u)), 5000)
+    return () => clearTimeout(t)
+  }, [upd?.stage, upd?.version])
   const remaining = usage?.limit?.remaining
   return (
     <>
@@ -401,6 +420,9 @@ function Sidebar(props: {
             <button className="kx-btn kx-btn-ghost kx-btn-sm !justify-start" onClick={props.onOpenProject}>
               <MenuIcon><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></MenuIcon>Project
             </button>
+            <button className="kx-btn kx-btn-ghost kx-btn-sm !justify-start" onClick={props.onOpenSsh}>
+              <MenuIcon><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/><path d="M6 6h.01"/><path d="M6 17h.01"/></MenuIcon>SSH Remote
+            </button>
             <button className="kx-btn kx-btn-ghost kx-btn-sm !justify-start" onClick={props.onOpenIntegrations}>
               <MenuIcon><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></MenuIcon>Integrations
             </button>
@@ -486,17 +508,33 @@ function Sidebar(props: {
       </aside>
       {upd && (
         <div className="fixed bottom-4 right-4 z-50 w-72 rounded-xl border border-base-300 bg-base-100 shadow-2xl p-4">
-          <div className="flex items-center gap-2 text-sm font-semibold">
-            <svg className="animate-spin shrink-0" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round"><path d="M21 12a9 9 0 1 1-6.2-8.56"/></svg>
-            {upd.stage === 'install' ? 'Menginstall update…' : 'Mengunduh update…'}
-          </div>
-          {upd.stage === 'download' && upd.percent >= 0 && (
-            <div className="mt-3">
-              <div className="h-2 rounded-full bg-base-300 overflow-hidden">
-                <div className="h-full bg-primary transition-all duration-200" style={{ width: `${upd.percent}%` }} />
+          {upd.stage === 'ready' ? (
+            <>
+              <div className="text-sm font-semibold">Update v{upd.version} siap diinstall</div>
+              <div className="text-[11px] opacity-60 mt-1 leading-snug">Download selesai. Pasang sekarang atau nanti?</div>
+              <div className="flex gap-1.5 mt-3">
+                <button className="kx-btn kx-btn-primary kx-btn-sm flex-1 justify-center"
+                  onClick={() => { deskBridge()?.installUpdate?.().catch(() => {}); setUpd({ stage: 'install', percent: -1 }) }}>
+                  Pasang
+                </button>
+                <button className="kx-btn kx-btn-ghost kx-btn-sm" onClick={() => setUpd(null)}>Nanti</button>
               </div>
-              <div className="mt-1.5 text-[11px] opacity-60 text-right">{upd.percent}%</div>
-            </div>
+            </>
+          ) : (
+            <>
+              <div className="flex items-center gap-2 text-sm font-semibold">
+                <svg className="animate-spin shrink-0" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round"><path d="M21 12a9 9 0 1 1-6.2-8.56"/></svg>
+                {upd.stage === 'install' ? 'Menginstall update…' : 'Mengunduh update…'}
+              </div>
+              {upd.stage === 'download' && upd.percent >= 0 && (
+                <div className="mt-3">
+                  <div className="h-2 rounded-full bg-base-300 overflow-hidden">
+                    <div className="h-full bg-primary transition-all duration-200" style={{ width: `${upd.percent}%` }} />
+                  </div>
+                  <div className="mt-1.5 text-[11px] opacity-60 text-right">{upd.percent}%</div>
+                </div>
+              )}
+            </>
           )}
         </div>
       )}
@@ -1200,6 +1238,9 @@ function SettingsModal({ open, onClose }: { open: boolean; onClose: () => void }
 }
 
 // ---------- Project folder picker ----------
+// When an SSH workspace is configured this picker browses the REMOTE host
+// (api.browseRemote) and "Use this folder" updates ssh.remotePath. Local
+// browsing requires disconnecting SSH first (Options -> SSH Remote).
 function ProjectModal({ open, onClose }: { open: boolean; onClose: () => void }) {
   const [cur, setCur] = useState('/')
   const [dirs, setDirs] = useState<string[]>([])
@@ -1214,49 +1255,52 @@ function ProjectModal({ open, onClose }: { open: boolean; onClose: () => void })
   const [mkdirOpen, setMkdirOpen] = useState(false)
   const [mkdirName, setMkdirName] = useState('')
   const [pwdOk, setPwdOk] = useState(false)
-  const [sshCur, setSshCur] = useState<SshConfig | null>(null)
-  const [sshForm, setSshForm] = useState({ host: '', user: '', port: '22', remotePath: '', identityFile: '' })
-  const [sshOpen, setSshOpen] = useState(false)
+  const [sshCfg, setSshCfg] = useState<SshConfig | null>(null)
+
+  const sshWho = sshCfg ? `${sshCfg.user ? sshCfg.user + '@' : ''}${sshCfg.host}` : ''
 
   const usePwd = () => {
-    const p = cwd || cur
+    const p = sshCfg ? cur : (cwd || cur)
     if (!p) return
     setManual(p)
     setPwdOk(true)
     setTimeout(() => setPwdOk(false), 1200)
   }
 
-  const load = useCallback(async (p: string) => {
+  const load = useCallback(async (p: string, remote?: boolean) => {
+    const isRemote = remote ?? !!sshCfg
     setBusy(true); setError('')
     try {
-      const r = await api.browseFs(p)
+      const r = isRemote ? await api.browseRemote(p) : await api.browseFs(p)
       setCur(r.path); setDirs(r.dirs); setParent(r.parent); setManual(r.path)
-      if (r.roots) setRoots(r.roots)
+      const rr = r as any
+      if (rr.roots) setRoots(rr.roots)
     } catch (e: any) { setError(e.message) }
     finally { setBusy(false) }
-  }, [])
+  }, [sshCfg])
 
   useEffect(() => {
     if (!open) return
     setSaved(false); setError('')
     api.getSettings().then(r => {
+      const s = r.settings.ssh || null
+      setSshCfg(s)
       setCurrent(r.settings.projectPath || null)
       setCwd(r.cwd || '')
-      setManual(r.settings.projectPath || r.cwd || '')
-      const s = r.settings.ssh || null
-      setSshCur(s)
-      if (s) setSshForm({
-        host: s.host || '', user: s.user || '', port: String(s.port || 22),
-        remotePath: s.remotePath || '', identityFile: s.identityFile || '',
-      })
+      setManual(s ? (s.remotePath || '~') : (r.settings.projectPath || r.cwd || ''))
+      if (s) {
+        load(s.remotePath || '~', true)
+      } else {
+        // start at home/sdcard-ish root instead of bare '/' (Android '/' is
+        // mostly permission-denied system dirs)
+        api.browseFs('/').then(rr => {
+          const start = rr.home || rr.roots?.[0]?.path || '/'
+          load(start, false)
+        }).catch(() => load('/', false))
+      }
     }).catch(() => {})
-    // start at home/sdcard-ish root instead of bare '/' (Android '/' is
-    // mostly permission-denied system dirs)
-    api.browseFs('/').then(r => {
-      const start = r.home || r.roots?.[0]?.path || '/'
-      load(start)
-    }).catch(() => load('/'))
-  }, [open, load])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open])
 
   const join = (d: string) => (cur === '/' ? `/${d}` : `${cur}/${d}`)
 
@@ -1277,29 +1321,15 @@ function ProjectModal({ open, onClose }: { open: boolean; onClose: () => void })
   const select = async (p: string | null) => {
     setBusy(true); setError(''); setSaved(false)
     try {
-      const r = await api.saveSettings({ projectPath: p })
-      setCurrent(r.settings.projectPath || null)
-      setSaved(true)
-    } catch (e: any) { setError(e.message) }
-    finally { setBusy(false) }
-  }
-
-  const saveSsh = async (disconnect = false) => {
-    setBusy(true); setError(''); setSaved(false)
-    try {
-      const patch = disconnect ? { ssh: null } : {
-        ssh: {
-          host: sshForm.host.trim(),
-          user: sshForm.user.trim() || null,
-          port: Number(sshForm.port) || 22,
-          remotePath: sshForm.remotePath.trim(),
-          identityFile: sshForm.identityFile.trim() || null,
-        },
+      if (sshCfg) {
+        // Remote mode: the picked path becomes the SSH workspace root.
+        const r = await api.saveSettings({ ssh: { ...sshCfg, remotePath: p || '~' } })
+        const s = (r.settings as any).ssh
+        if (s) setSshCfg(s)
+      } else {
+        const r = await api.saveSettings({ projectPath: p })
+        setCurrent(r.settings.projectPath || null)
       }
-      const r = await api.saveSettings(patch)
-      const s = (r.settings as any).ssh || null
-      setSshCur(s)
-      if (disconnect) setSshForm({ host: '', user: '', port: '22', remotePath: '', identityFile: '' })
       setSaved(true)
     } catch (e: any) { setError(e.message) }
     finally { setBusy(false) }
@@ -1308,26 +1338,27 @@ function ProjectModal({ open, onClose }: { open: boolean; onClose: () => void })
   if (!open) return null
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onClick={onClose}>
-      <div className="w-full max-w-lg rounded-2xl border border-base-300 bg-base-100 shadow-2xl p-5 flex flex-col max-h-[80vh]" onClick={e => e.stopPropagation()}>
+      <div className="w-full max-w-lg rounded-2xl border border-base-300 bg-base-100 shadow-2xl p-5 flex flex-col max-h-[80vh] overflow-y-auto" onClick={e => e.stopPropagation()}>
         <div className="flex items-center mb-2">
           <h2 className="font-bold text-secondary">Open Project Folder</h2>
           <div className="flex-1" />
           <button className="kx-btn kx-btn-ghost kx-btn-sm" onClick={onClose}>✕</button>
         </div>
         <p className="text-xs opacity-60 mb-3 leading-snug">
-          Pilih folder project di server. Semua file tools, run_command, dan terminal
-          akan berjalan di folder tersebut. Kosongkan untuk kembali ke workspace sandbox.
+          {sshCfg
+            ? <>Mode <span className="text-secondary font-semibold">SSH remote</span> - browsing folder di <span className="font-mono">{sshWho}</span>. Untuk kembali ke filesystem lokal, disconnect dulu lewat Options → SSH Remote.</>
+            : <>Pilih folder project di server. Semua file tools, run_command, dan terminal akan berjalan di folder tersebut. Kosongkan untuk kembali ke workspace sandbox.</>}
         </p>
         <div className="text-xs mb-1 opacity-70 flex items-center gap-2">
-          <span className="flex-1">Agent cwd (pwd): <span className="font-mono text-secondary">{cwd || '(sandbox workspace)'}</span></span>
-          {current && (
+          <span className="flex-1">{sshCfg ? 'SSH workspace:' : 'Agent cwd (pwd):'} <span className="font-mono text-secondary">{sshCfg ? `${sshWho}:${cur}` : (cwd || '(sandbox workspace)')}</span></span>
+          {!sshCfg && current && (
             <button className="kx-btn kx-btn-ghost kx-btn-xs shrink-0" disabled={busy} onClick={() => select(null)}>
               Reset to sandbox
             </button>
           )}
         </div>
-        {roots.length > 0 && (
-          <div className="flex gap-1.5 mb-2 overflow-x-auto pb-0.5">
+        {!sshCfg && roots.length > 0 && (
+          <div className="flex flex-wrap gap-1.5 mb-2">
             {roots.map(r => (
               <button key={r.path}
                 className={`kx-btn kx-btn-sm shrink-0 ${cur === r.path ? 'kx-btn-dark' : 'kx-btn-ghost'}`}
@@ -1346,6 +1377,7 @@ function ProjectModal({ open, onClose }: { open: boolean; onClose: () => void })
             {pwdOk ? '✓' : 'pwd'}
           </button>
         </div>
+        {!sshCfg && (
         <div className="flex items-center gap-2 mb-2">
           <button className="kx-btn kx-btn-dark kx-btn-xs" onClick={() => setMkdirOpen(o => !o)}>
             {mkdirOpen ? 'Batal' : '+ Folder'}
@@ -1360,6 +1392,7 @@ function ProjectModal({ open, onClose }: { open: boolean; onClose: () => void })
             </>
           )}
         </div>
+        )}
         <div className="rounded-lg border border-base-300 bg-base-200/50 flex-1 overflow-y-auto min-h-40 max-h-64 font-mono text-xs">
           {busy && <div className="p-3 text-white/40">loading…</div>}
           {!busy && (
@@ -1386,7 +1419,7 @@ function ProjectModal({ open, onClose }: { open: boolean; onClose: () => void })
             onClick={() => select(cur === '/' ? '/' : cur)}>
             Use this folder
           </button>
-          {(window as any).KabayanAndroid?.openPath && (
+          {!sshCfg && (window as any).KabayanAndroid?.openPath && (
             <button className="kx-btn kx-btn-ghost kx-btn-sm"
               onClick={() => (window as any).KabayanAndroid.openPath(cur === '/' ? '/' : cur)}>
               Open in app
@@ -1394,44 +1427,172 @@ function ProjectModal({ open, onClose }: { open: boolean; onClose: () => void })
           )}
           {saved && <span className="text-xs text-success">Saved</span>}
         </div>
-        <div className="mt-4 border-t border-base-300 pt-3">
-          <button className="kx-btn kx-btn-ghost kx-btn-xs w-full justify-between" onClick={() => setSshOpen(o => !o)}>
-            <span>SSH remote workspace</span>
-            <span className="opacity-60">{sshCur ? `${sshCur.user ? sshCur.user + '@' : ''}${sshCur.host}:${sshCur.remotePath}` : (sshOpen ? '−' : '+')}</span>
+      </div>
+    </div>
+  )
+}
+
+// ---------- SSH remote workspace ----------
+// Own modal (Options -> SSH Remote): connect credentials first, then pick the
+// remote project folder - VS Code Remote-SSH style. While connected, the
+// Project picker browses this host; disconnect to return to local files.
+function SshModal({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const [sshCur, setSshCur] = useState<SshConfig | null>(null)
+  const [sshForm, setSshForm] = useState({ host: '', user: '', port: '22', remotePath: '', identityFile: '', password: '' })
+  const [sshDir, setSshDir] = useState<{ path: string; parent: string | null; dirs: string[] } | null>(null)
+  const [sshDirBusy, setSshDirBusy] = useState(false)
+  const [sshDirErr, setSshDirErr] = useState('')
+  const [sshDirManual, setSshDirManual] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [saved, setSaved] = useState(false)
+
+  const browseRemoteDir = async (p?: string) => {
+    setSshDirBusy(true); setSshDirErr('')
+    try {
+      const r = await api.browseRemote(p || sshDir?.path || sshCur?.remotePath || '~')
+      setSshDir(r); setSshDirManual(r.path)
+    } catch (e: any) { setSshDirErr(e.message); setSshDir(null) }
+    finally { setSshDirBusy(false) }
+  }
+
+  useEffect(() => {
+    if (!open) return
+    setError(''); setSaved(false)
+    api.getSettings().then(r => {
+      const s = r.settings.ssh || null
+      setSshCur(s)
+      if (s) {
+        setSshForm({
+          host: s.host || '', user: s.user || '', port: String(s.port || 22),
+          remotePath: s.remotePath || '~', identityFile: s.identityFile || '',
+          password: s.password || '',
+        })
+        browseRemoteDir(s.remotePath || '~')
+      } else {
+        setSshDir(null); setSshDirManual('')
+      }
+    }).catch(() => {})
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open])
+
+  const saveSsh = async (disconnect = false, remotePathOverride?: string) => {
+    setBusy(true); setError(''); setSaved(false)
+    try {
+      const patch = disconnect ? { ssh: null } : {
+        ssh: {
+          host: sshForm.host.trim(),
+          user: sshForm.user.trim() || null,
+          port: Number(sshForm.port) || 22,
+          remotePath: (remotePathOverride ?? sshForm.remotePath).trim() || '~',
+          identityFile: sshForm.identityFile.trim() || null,
+          password: sshForm.password || null,
+        },
+      }
+      const r = await api.saveSettings(patch)
+      const s = (r.settings as any).ssh || null
+      setSshCur(s)
+      if (disconnect) {
+        setSshForm({ host: '', user: '', port: '22', remotePath: '', identityFile: '', password: '' })
+        setSshDir(null); setSshDirManual(''); setSshDirErr('')
+      } else if (s) {
+        browseRemoteDir(s.remotePath || '~')
+      }
+      setSaved(true)
+    } catch (e: any) { setError(e.message) }
+    finally { setBusy(false) }
+  }
+
+  if (!open) return null
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onClick={onClose}>
+      <div className="w-full max-w-lg rounded-2xl border border-base-300 bg-base-100 shadow-2xl p-5 flex flex-col max-h-[80vh] overflow-y-auto" onClick={e => e.stopPropagation()}>
+        <div className="flex items-center mb-2">
+          <h2 className="font-bold text-secondary">SSH Remote Workspace</h2>
+          <div className="flex-1" />
+          <button className="kx-btn kx-btn-ghost kx-btn-sm" onClick={onClose}>✕</button>
+        </div>
+        <p className="text-xs opacity-60 mb-3 leading-snug">
+          Connect ke server SSH dulu, lalu pilih folder project remote -
+          sama seperti Remote-SSH di VS Code. Semua file tools, run_command,
+          dan terminal akan berjalan di server tersebut.
+          Key-based auth atau password sama-sama didukung.
+          {sshCur && ' Saat ini: '} {sshCur ? <span className="font-mono text-secondary">{sshCur.user ? sshCur.user + '@' : ''}{sshCur.host}:{sshCur.remotePath}</span> : 'belum diatur'}
+        </p>
+        <div className="grid grid-cols-2 gap-1.5">
+          <input className="kx-field kx-field-ssh text-sm font-mono" placeholder="host / IP" value={sshForm.host}
+            onChange={e => setSshForm(f => ({ ...f, host: e.target.value }))} />
+          <input className="kx-field kx-field-ssh text-sm font-mono" placeholder="user (opsional)" value={sshForm.user}
+            onChange={e => setSshForm(f => ({ ...f, user: e.target.value }))} />
+          <input className="kx-field kx-field-ssh text-sm font-mono" placeholder="port (22)" value={sshForm.port}
+            onChange={e => setSshForm(f => ({ ...f, port: e.target.value }))} />
+          <input className="kx-field kx-field-ssh text-sm font-mono" type="password" placeholder="password (opsional)" value={sshForm.password}
+            onChange={e => setSshForm(f => ({ ...f, password: e.target.value }))} />
+          <input className="kx-field kx-field-ssh text-sm font-mono col-span-2" placeholder="identity file (opsional, mis. /root/.ssh/id_ed25519)" value={sshForm.identityFile}
+            onChange={e => setSshForm(f => ({ ...f, identityFile: e.target.value }))} />
+        </div>
+        <div className="flex gap-1.5 pt-2">
+          <button className="kx-btn kx-btn-dark kx-btn-sm" disabled={busy || !sshForm.host.trim()}
+            onClick={() => saveSsh(false)}>
+            {sshCur ? 'Update SSH' : 'Connect via SSH'}
           </button>
-          {sshOpen && (
-            <div className="mt-2 space-y-1.5">
-              <p className="text-[11px] opacity-60 leading-snug">
-                Semua file tools, run_command, dan terminal berjalan di server SSH.
-                Butuh key-based auth yang sudah tersetup (BatchMode - tanpa prompt password).
-                {sshCur && ' Saat ini: '} {sshCur ? <span className="font-mono text-secondary">{sshCur.user ? sshCur.user + '@' : ''}{sshCur.host}:{sshCur.remotePath}</span> : 'belum diatur'}
-              </p>
-              <div className="grid grid-cols-2 gap-1.5">
-                <input className="kx-field text-xs font-mono" placeholder="host / IP" value={sshForm.host}
-                  onChange={e => setSshForm(f => ({ ...f, host: e.target.value }))} />
-                <input className="kx-field text-xs font-mono" placeholder="user (opsional)" value={sshForm.user}
-                  onChange={e => setSshForm(f => ({ ...f, user: e.target.value }))} />
-                <input className="kx-field text-xs font-mono" placeholder="port (22)" value={sshForm.port}
-                  onChange={e => setSshForm(f => ({ ...f, port: e.target.value }))} />
-                <input className="kx-field text-xs font-mono col-span-2" placeholder="/remote/project/path" value={sshForm.remotePath}
-                  onChange={e => setSshForm(f => ({ ...f, remotePath: e.target.value }))} />
-                <input className="kx-field text-xs font-mono col-span-2" placeholder="identity file (opsional, mis. /root/.ssh/id_ed25519)" value={sshForm.identityFile}
-                  onChange={e => setSshForm(f => ({ ...f, identityFile: e.target.value }))} />
+          {sshCur && (
+            <button className="kx-btn kx-btn-ghost kx-btn-sm" disabled={busy} onClick={() => saveSsh(true)}>
+              Disconnect
+            </button>
+          )}
+          {saved && <span className="text-xs text-success self-center">Saved</span>}
+          {error && <span className="text-xs text-error self-center">{error}</span>}
+        </div>
+        {sshCur && (
+          <div className="rounded-lg border border-base-300 bg-base-200/50 mt-3">
+            <div className="flex items-center gap-2 px-2.5 py-2 border-b border-base-300">
+              <span className="text-xs font-semibold shrink-0">Remote folder</span>
+              <span className="flex-1 font-mono text-[11px] opacity-60 truncate">{sshCur.remotePath}</span>
+              <button className="kx-btn kx-btn-ghost kx-btn-xs shrink-0" disabled={sshDirBusy}
+                onClick={() => browseRemoteDir()} title="Refresh">↻</button>
+            </div>
+            <div className="p-2 space-y-1.5">
+              <div className="flex gap-1.5">
+                <input className="kx-field kx-field-ssh text-sm font-mono flex-1" placeholder="/remote/path or ~"
+                  value={sshDirManual} onChange={e => setSshDirManual(e.target.value)}
+                  onKeyDown={e => { if (e.key === 'Enter' && sshDirManual.trim()) browseRemoteDir(sshDirManual.trim()) }} />
+                <button className="kx-btn kx-btn-dark kx-btn-sm" disabled={sshDirBusy}
+                  onClick={() => sshDirManual.trim() && browseRemoteDir(sshDirManual.trim())}>Go</button>
               </div>
-              <div className="flex gap-1.5 pt-1">
-                <button className="kx-btn kx-btn-dark kx-btn-xs" disabled={busy || !sshForm.host.trim() || !sshForm.remotePath.trim()}
-                  onClick={() => saveSsh(false)}>
-                  {sshCur ? 'Update SSH' : 'Connect via SSH'}
-                </button>
-                {sshCur && (
-                  <button className="kx-btn kx-btn-ghost kx-btn-xs" disabled={busy} onClick={() => saveSsh(true)}>
-                    Disconnect
-                  </button>
+              <div className="rounded border border-base-300 bg-base-100 max-h-56 overflow-y-auto font-mono text-xs">
+                {sshDirBusy && <div className="p-2 text-white/40">loading…</div>}
+                {!sshDirBusy && sshDir && (
+                  <>
+                    {sshDir.parent !== null && (
+                      <button className="w-full text-left px-2.5 py-1.5 hover:bg-base-200/60 text-secondary"
+                        onClick={() => browseRemoteDir(sshDir.parent!)}>../</button>
+                    )}
+                    <div className="px-2.5 py-1 text-white/40 truncate">{sshDir.path}/</div>
+                    {sshDir.dirs.map(d => (
+                      <button key={d} className="w-full text-left px-2.5 py-1.5 hover:bg-base-200/60 truncate"
+                        onClick={() => browseRemoteDir(`${sshDir.path === '/' ? '' : sshDir.path.replace(/\/+$/, '')}/${d}`)}>
+                        {d}/
+                      </button>
+                    ))}
+                    {sshDir.dirs.length === 0 && <div className="px-2.5 py-1.5 text-white/40">(no subdirectories)</div>}
+                  </>
+                )}
+                {!sshDirBusy && !sshDir && !sshDirErr && (
+                  <div className="p-2 text-white/40">memuat daftar folder…</div>
                 )}
               </div>
+              {sshDirErr && <div className="text-xs text-error">{sshDirErr}</div>}
+              <div className="flex items-center gap-2">
+                <button className="kx-btn kx-btn-primary kx-btn-sm" disabled={busy || sshDirBusy || !sshDir}
+                  onClick={() => sshDir && saveSsh(false, sshDir.path)}>
+                  Use this folder
+                </button>
+                <span className="text-[11px] opacity-50">jadi workspace SSH</span>
+              </div>
             </div>
-          )}
-        </div>
+          </div>
+        )}
       </div>
     </div>
   )
@@ -2078,6 +2239,7 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [providersOpen, setProvidersOpen] = useState(false)
   const [projectOpen, setProjectOpen] = useState(false)
+  const [sshOpen, setSshOpen] = useState(false)
   const [integrationsOpen, setIntegrationsOpen] = useState(false)
   const [skillsOpen, setSkillsOpen] = useState(false)
   const [guideOpen, setGuideOpen] = useState(false)
@@ -2398,6 +2560,7 @@ export default function App() {
         onOpenPersona={() => { setSettingsOpen(true); if (window.innerWidth < 1024) setSidebarOpen(false) }}
         onOpenProviders={() => { setProvidersOpen(true); if (window.innerWidth < 1024) setSidebarOpen(false) }}
         onOpenProject={() => { setProjectOpen(true); if (window.innerWidth < 1024) setSidebarOpen(false) }}
+        onOpenSsh={() => { setSshOpen(true); if (window.innerWidth < 1024) setSidebarOpen(false) }}
         onOpenIntegrations={() => { setIntegrationsOpen(true); if (window.innerWidth < 1024) setSidebarOpen(false) }}
         onOpenSkills={() => { setSkillsOpen(true); if (window.innerWidth < 1024) setSidebarOpen(false) }}
         onOpenGuide={() => { setGuideOpen(true); if (window.innerWidth < 1024) setSidebarOpen(false) }}
@@ -2588,6 +2751,7 @@ export default function App() {
       <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
       <ProvidersModal open={providersOpen} onClose={() => setProvidersOpen(false)} onChanged={() => api.listModels().then(r => setModels(r.models)).catch(() => {})} />
       <ProjectModal open={projectOpen} onClose={() => setProjectOpen(false)} />
+      <SshModal open={sshOpen} onClose={() => setSshOpen(false)} />
       <IntegrationsModal open={integrationsOpen} onClose={() => setIntegrationsOpen(false)} disabledTools={disabledTools} onToggleTool={async name => {
         const next = disabledTools.includes(name) ? disabledTools.filter(t => t !== name) : [...disabledTools, name]
         setDisabledTools(next)

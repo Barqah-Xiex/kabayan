@@ -160,6 +160,7 @@ body {
 }
 .kx-field:focus { border-color: var(--color-secondary); }
 .kx-field::placeholder { color: color-mix(in oklab, var(--color-base-content) 45%, transparent); }
+.kx-field-ssh { border-color: color-mix(in oklab, var(--color-secondary) 40%, transparent); }
 
 /* Markdown body inside chat bubbles */
 .md-body { line-height: 1.65; }

@@ -32,7 +32,7 @@ export interface ChatMessage {
 export interface Memory { id: string; kind: string; content: string; created_at: string; updated_at: string }
 
 export interface ToolInfo { name: string; description: string; parameters?: any; source?: string; permission?: string }
-export interface SshConfig { host: string; user?: string | null; port?: number; remotePath: string; identityFile?: string | null }
+export interface SshConfig { host: string; user?: string | null; port?: number; remotePath: string; identityFile?: string | null; password?: string | null }
 export interface McpServerInfo { name: string; transport?: 'http' | 'stdio'; url?: string; command?: string; args?: string[]; cwd?: string; managed: 'env' | 'file'; state: string; tools: number; error?: string | null }
 export interface CustomToolInfo { name: string; description?: string; url: string; method?: string }
 export interface ModelInfo { id: string; name: string; provider: string }
@@ -74,6 +74,7 @@ export const api = {
     req<{ models: string[] }>('/api/providers/test', { method: 'POST', body: JSON.stringify(b) }),
   browseFs: (path?: string) => req<{ path: string; parent: string | null; dirs: string[]; home?: string; roots?: { path: string; label: string }[] }>(`/api/fs/browse${path ? `?path=${encodeURIComponent(path)}` : ''}`),
   mkdirFs: (b: { path: string; name: string }) => req<{ ok: boolean; path: string }>('/api/fs/mkdir', { method: 'POST', body: JSON.stringify(b) }),
+  browseRemote: (path?: string) => req<{ path: string; parent: string | null; dirs: string[] }>(`/api/fs/browse-remote${path ? `?path=${encodeURIComponent(path)}` : ''}`),
   listIntegrations: () => req<{ mcp: McpServerInfo[]; customTools: CustomToolInfo[]; tools: ToolInfo[] }>('/api/integrations'),
   addMcpServer: (b: { name: string; url?: string; headers?: Record<string, string>; command?: string; args?: string[]; env?: Record<string, string>; cwd?: string }) =>
     req('/api/mcp/servers', { method: 'POST', body: JSON.stringify(b) }),

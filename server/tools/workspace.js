@@ -1,6 +1,8 @@
 import fs from 'node:fs/promises';
+import { writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { exec, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { registerTool } from './registry.js';
@@ -12,8 +14,8 @@ import * as store from '../storage/service.js';
 // all paths are resolved and checked against traversal.
 //
 // Two backends exist: "local" (the filesystem under projectDir) and "ssh"
-// (a remote host reached through the system `ssh` binary - key auth only,
-// BatchMode so password prompts can never hang a tool call). Chat
+// (a remote host reached through the system `ssh` binary - key auth, or
+// password auth via SSH_ASKPASS when ssh.password is set). Chat
 // "@uploads/..." attachments always stay on the local backend.
 
 const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -37,8 +39,9 @@ export function shellQuote(s) {
 export function normalizeSsh(input) {
   if (input == null || input === '') return null;
   const host = String(input.host || '').trim().slice(0, 253);
-  const remotePath = String(input.remotePath || '').trim().slice(0, 500);
-  if (!host || !remotePath) throw new Error('ssh.host and ssh.remotePath are required');
+  // remotePath is optional - '~' (remote $HOME) until the user picks one.
+  const remotePath = String(input.remotePath || '~').trim().slice(0, 500) || '~';
+  if (!host) throw new Error('ssh.host is required');
   if (/[\s\x00-\x1f]/.test(host)) throw new Error('ssh.host must be a hostname or IP');
   if (!remotePath.startsWith('/') && !remotePath.startsWith('~')) {
     throw new Error('ssh.remotePath must be absolute (or start with ~)');
@@ -48,12 +51,14 @@ export function normalizeSsh(input) {
   const user = String(input.user || '').trim().slice(0, 64);
   if (/[\s\x00-\x1f]/.test(user)) throw new Error('ssh.user must not contain spaces');
   const identityFile = String(input.identityFile || '').trim().slice(0, 300);
+  const password = String(input.password || '').replace(/[\r\n\x00]/g, '').slice(0, 200);
   return {
     host,
     user: user || null,
     port,
     remotePath: remotePath.startsWith('/') ? path.posix.normalize(remotePath) : remotePath,
     identityFile: identityFile || null,
+    password: password || null,
   };
 }
 
@@ -66,10 +71,38 @@ async function sshProfile(userId) {
   } catch { return null; }
 }
 
+// Askpass helper for password auth: a tiny script that prints the password.
+// Cached per password hash; written 0700 under the OS temp dir.
+const askpassCache = new Map();
+function askpassScript(password) {
+  const key = crypto.createHash('sha256').update(password).digest('hex').slice(0, 16);
+  if (askpassCache.has(key)) return askpassCache.get(key);
+  const p = path.join(os.tmpdir(), `kabayan-askpass-${key}.sh`);
+  const body = `#!/bin/sh\nprintf '%s\\n' ${shellQuote(password)}\n`;
+  try {
+    writeFileSync(p, body, { mode: 0o700 });
+  } catch { /* fall through - ssh will just fail auth */ }
+  askpassCache.set(key, p);
+  return p;
+}
+
+// Env for spawning ssh. With a password configured, BatchMode is dropped and
+// SSH_ASKPASS_REQUIRE=force makes ssh read the password non-interactively.
+export function sshEnv(profile, base = process.env) {
+  if (!profile?.password) return base;
+  return {
+    ...base,
+    DISPLAY: base.DISPLAY || ':0',
+    SSH_ASKPASS: askpassScript(profile.password),
+    SSH_ASKPASS_REQUIRE: 'force',
+  };
+}
+
 // argv for the system ssh client: options, destination, optional remote cmd.
 export function sshArgv(profile, remoteCmd, { pty = false } = {}) {
   const args = [
-    '-o', 'BatchMode=yes',
+    // BatchMode only for key auth - it disables password prompts entirely.
+    ...(profile.password ? ['-o', 'NumberOfPasswordPrompts=1'] : ['-o', 'BatchMode=yes']),
     '-o', 'StrictHostKeyChecking=accept-new',
     '-o', 'ConnectTimeout=10',
     '-o', 'ServerAliveInterval=15',
@@ -90,7 +123,7 @@ function sshRun(profile, remoteCmd, { input, timeoutMs = 30000, maxBytes = 4 * 1
     const started = Date.now();
     let p;
     try {
-      p = spawn('ssh', sshArgv(profile, remoteCmd), { stdio: ['pipe', 'pipe', 'pipe'] });
+      p = spawn('ssh', sshArgv(profile, remoteCmd), { stdio: ['pipe', 'pipe', 'pipe'], env: sshEnv(profile) });
     } catch (e) {
       return resolve({ code: 127, stdout: '', stderr: `ssh spawn failed: ${e.message}`, timedOut: false, durationMs: 0 });
     }
@@ -421,6 +454,34 @@ function sshBackend(profile, root) {
 
 // The user's project backend: SSH when settings.ssh is configured, otherwise
 // the local filesystem under projectDir().
+// Browse directories on the remote host (project picker's remote mode).
+// Returns {path, parent, dirs} like /api/fs/browse but over ssh.
+export async function remoteBrowse(userId, dir) {
+  const profile = await sshProfile(userId);
+  if (!profile) throw new Error('SSH workspace is not configured');
+  const target = String(dir || profile.remotePath || '~').slice(0, 500);
+  // '~' must reach the remote shell unquoted-ish so it expands to $HOME.
+  const dirExpr = target === '~' ? '"$HOME"'
+    : target.startsWith('~/') ? `"$HOME"${shellQuote(target.slice(1))}`
+    : shellQuote(target);
+  const r = await sshRun(profile,
+    `cd ${dirExpr} 2>/dev/null && printf 'KXPATH:%s\\n' "$PWD" && ` +
+    `find . -maxdepth 1 -mindepth 1 -type d ! -name '.*' 2>/dev/null | sed 's|^\\./||' | sort | head -300`,
+    { timeoutMs: 25000 });
+  const m = r.stdout.match(/^KXPATH:(.*)$/m);
+  if (r.code !== 0 || !m) {
+    throw new Error(`Cannot access ${target} over SSH${r.stderr.trim() ? `: ${r.stderr.trim().slice(0, 200)}` : ''}`);
+  }
+  const resolved = m[1].trim() || target;
+  const rest = r.stdout.slice(r.stdout.indexOf('\n', m.index) + 1);
+  const dirs = rest.split('\n').map(s => s.trim()).filter(Boolean);
+  return {
+    path: resolved,
+    parent: resolved === '/' ? null : path.posix.dirname(resolved),
+    dirs,
+  };
+}
+
 export async function projectBackend(userId) {
   const ssh = await sshProfile(userId);
   if (ssh) return sshBackend(ssh, await resolveSshRoot(ssh));

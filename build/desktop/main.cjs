@@ -73,6 +73,44 @@ function sendUpdateProgress(evt) {
   }
 }
 
+// --- pending-update state -------------------------------------------------
+// Downloaded installers live in userData/updates (persistent, unlike temp) so
+// an update the user postponed survives restarts. update-state.json records
+// {version, file, kind}; stale payloads are removed once installed or
+// superseded by a newer download.
+const UPDATE_DIR = () => path.join(userData(), 'updates');
+const STATE_FILE = () => path.join(userData(), 'update-state.json');
+
+function readUpdateState() {
+  try { return JSON.parse(fs.readFileSync(STATE_FILE(), 'utf8')); } catch { return null; }
+}
+function writeUpdateState(s) {
+  try {
+    fs.mkdirSync(UPDATE_DIR(), { recursive: true });
+    fs.writeFileSync(STATE_FILE(), JSON.stringify(s));
+  } catch {}
+}
+function clearUpdateState() { try { fs.rmSync(STATE_FILE(), { force: true }); } catch {} }
+
+// Delete every downloaded payload except keepFile (pass null to wipe all).
+function cleanupUpdateFiles(keepFile) {
+  try {
+    for (const f of fs.readdirSync(UPDATE_DIR())) {
+      const p = path.join(UPDATE_DIR(), f);
+      if (p !== keepFile) fs.rmSync(p, { force: true });
+    }
+  } catch {}
+}
+
+// The pending update worth notifying about: newer than the running version
+// and its payload still on disk. Stale state is cleaned up here.
+function pendingUpdate() {
+  const s = readUpdateState();
+  if (s?.version && semverGt(s.version, app.getVersion()) && s.file && fs.existsSync(s.file)) return s;
+  if (s) { clearUpdateState(); cleanupUpdateFiles(null); }
+  return null;
+}
+
 async function checkForUpdates(manual = false) {
   const emit = (e) => sendUpdateProgress(e);
   const progressSender = () => {
@@ -94,6 +132,10 @@ async function checkForUpdates(manual = false) {
     });
     return 'error';
   };
+  // A previously downloaded update is still pending - re-notify, no re-download.
+  const already = pendingUpdate();
+  if (already) emit({ stage: 'ready', version: already.version });
+
   try {
     const res = await fetch(`${UPDATE_BASE}/${updateDir()}/release/version.json`, {
       signal: AbortSignal.timeout(10000),
@@ -101,32 +143,70 @@ async function checkForUpdates(manual = false) {
     if (!res.ok) return fail();
     const info = await res.json();
     if (!info.version || !info.url || !semverGt(info.version, app.getVersion())) {
-      if (manual) await dialog.showMessageBox({
+      if (manual && !already) await dialog.showMessageBox({
         type: 'info', title: 'KABAYAN Update',
         message: `KABAYAN v${app.getVersion()} sudah versi terbaru.`,
       });
-      emit({ stage: 'idle' });
+      if (!already) emit({ stage: 'idle' });
       return 'latest';
     }
 
-    const { response } = await dialog.showMessageBox({
-      type: 'info',
-      title: 'KABAYAN Update',
-      message: `Versi ${info.version} tersedia (kamu pakai ${app.getVersion()}).`,
-      detail: info.notes || 'Download dan install sekarang?',
-      buttons: ['Update', 'Nanti'],
-      defaultId: 0,
-      cancelId: 1,
-    });
-    if (response !== 0) { emit({ stage: 'idle' }); return 'cancelled'; }
+    // Same version already downloaded -> just notify again.
+    if (already && already.version === info.version) {
+      emit({ stage: 'ready', version: info.version });
+      return 'ready';
+    }
+    // A different (newer) release supersedes whatever was downloaded before.
+    if (already) { clearUpdateState(); cleanupUpdateFiles(null); }
 
-    // deb install: download .deb then install via pkexec (polkit GUI auth)
-    if (process.platform === 'linux' && !process.env.APPIMAGE && info.deb) {
-      const debDest = path.join(app.getPath('temp'), path.basename(new URL(info.deb).pathname) || 'kabayan-update.deb');
-      emit({ stage: 'download', received: 0, total: 0, percent: -1 });
-      await downloadFile(info.deb, debDest, progressSender());
-      emit({ stage: 'install' });
-      const installCmd = `dpkg -i '${debDest}' && apt-get install -f -y`;
+    // Pick payload + install kind per platform.
+    let url = info.url;
+    let kind = 'file';
+    if (process.platform === 'win32') kind = 'nsis';
+    else if (process.platform === 'linux' && process.env.APPIMAGE) kind = 'appimage';
+    else if (process.platform === 'linux' && !process.env.APPIMAGE && info.deb) {
+      url = info.deb; kind = 'deb';
+    }
+
+    // Silent background download into userData/updates.
+    const fname = `${info.version}-${path.basename(new URL(url).pathname) || 'kabayan-update.bin'}`;
+    const dest = path.join(UPDATE_DIR(), fname);
+    fs.mkdirSync(UPDATE_DIR(), { recursive: true });
+    emit({ stage: 'download', received: 0, total: 0, percent: -1 });
+    await downloadFile(url, dest, progressSender());
+    writeUpdateState({ version: info.version, file: dest, kind });
+    cleanupUpdateFiles(dest);
+    emit({ stage: 'ready', version: info.version });
+    return 'ready';
+  } catch { return fail(); }
+}
+
+// Install the pending downloaded update. Called from the renderer's toast.
+async function installPendingUpdate() {
+  const s = pendingUpdate();
+  if (!s) return false;
+  const emit = (e) => sendUpdateProgress(e);
+  emit({ stage: 'install' });
+  try {
+    if (s.kind === 'nsis') {
+      // NSIS installer - silent install, then quit so it can replace files
+      spawn(s.file, ['/S'], { detached: true, stdio: 'ignore' }).unref();
+      app.quit();
+      return true;
+    }
+    if (s.kind === 'appimage') {
+      // AppImage is a single file - swap it and relaunch
+      const target = process.env.APPIMAGE;
+      const staged = `${target}.new`;
+      fs.copyFileSync(s.file, staged);
+      fs.chmodSync(staged, 0o755);
+      fs.renameSync(staged, target);
+      spawn(target, [], { detached: true, stdio: 'ignore' }).unref();
+      app.quit();
+      return true;
+    }
+    if (s.kind === 'deb') {
+      const installCmd = `dpkg -i '${s.file}' && apt-get install -f -y`;
       const runInstall = (cmd, args) => new Promise((resolve) => {
         const child = spawn(cmd, args, { stdio: 'ignore' });
         child.on('error', () => resolve(false));
@@ -138,55 +218,32 @@ async function checkForUpdates(manual = false) {
       if (!ok) ok = await runInstall('pkexec', ['sh', '-c', installCmd]);
       if (!ok) ok = await runInstall('sudo', ['-n', 'sh', '-c', installCmd]);
       if (ok) {
-        const r = await dialog.showMessageBox({
-          type: 'info', title: 'KABAYAN Update',
-          message: `Update ${info.version} berhasil diinstall.`,
-          detail: 'Restart KABAYAN untuk memakai versi baru.',
-          buttons: ['Restart', 'Nanti'], defaultId: 0, cancelId: 1,
-        });
-        if (r.response === 0) { app.relaunch(); app.quit(); }
-      } else {
-        const r = await dialog.showMessageBox({
-          type: 'warning', title: 'KABAYAN Update',
-          message: `Update ${info.version} sudah didownload.`,
-          detail: `Install manual: sudo dpkg -i ${debDest}`,
-          buttons: ['Salin Perintah', 'Nanti'], defaultId: 0, cancelId: 1,
-        });
-        if (r.response === 0) clipboard.writeText(`sudo dpkg -i ${debDest}`);
+        clearUpdateState(); cleanupUpdateFiles(null);
+        app.relaunch(); app.quit();
+        return true;
       }
-      emit({ stage: 'done' });
-      return 'done';
-    }
-
-    const dest = path.join(app.getPath('temp'), path.basename(new URL(info.url).pathname) || 'kabayan-update.bin');
-    emit({ stage: 'download', received: 0, total: 0, percent: -1 });
-    await downloadFile(info.url, dest, progressSender());
-    emit({ stage: 'install' });
-
-    if (process.platform === 'win32') {
-      // NSIS installer - silent install, then quit so it can replace files
-      spawn(dest, ['/S'], { detached: true, stdio: 'ignore' }).unref();
-      app.quit();
-    } else if (process.platform === 'linux' && process.env.APPIMAGE) {
-      // AppImage is a single file - swap it and relaunch
-      const target = process.env.APPIMAGE;
-      const staged = `${target}.new`;
-      fs.copyFileSync(dest, staged);
-      fs.chmodSync(staged, 0o755);
-      fs.renameSync(staged, target);
-      spawn(target, [], { detached: true, stdio: 'ignore' }).unref();
-      app.quit();
-    } else {
-      // deb / unpacked / macOS - can't self-replace, hand off to the user
-      await dialog.showMessageBox({
-        type: 'info', title: 'KABAYAN Update',
-        message: `Update ${info.version} sudah didownload.`,
-        detail: `Install manual: ${dest}`,
+      const r = await dialog.showMessageBox({
+        type: 'warning', title: 'KABAYAN Update',
+        message: `Update ${s.version} sudah didownload.`,
+        detail: `Install manual: sudo dpkg -i ${s.file}`,
+        buttons: ['Salin Perintah', 'Nanti'], defaultId: 0, cancelId: 1,
       });
+      if (r.response === 0) clipboard.writeText(`sudo dpkg -i ${s.file}`);
+      emit({ stage: 'ready', version: s.version });
+      return false;
     }
-    emit({ stage: 'done' });
-    return 'done';
-  } catch { return fail(); }
+    // unpacked/macOS - can't self-replace, hand off to the user
+    await dialog.showMessageBox({
+      type: 'info', title: 'KABAYAN Update',
+      message: `Update ${s.version} sudah didownload.`,
+      detail: `Install manual: ${s.file}`,
+    });
+    emit({ stage: 'ready', version: s.version });
+    return false;
+  } catch {
+    emit({ stage: 'error' });
+    return false;
+  }
 }
 
 function seedEnv() {
@@ -259,6 +316,9 @@ async function createWindow() {
   win.on('unmaximize', notifyMax);
   await waitForServer();
   win.loadURL(`http://127.0.0.1:${PORT}`);
+  // Re-notify a postponed update as soon as the UI is up.
+  const pending = pendingUpdate();
+  if (pending) sendUpdateProgress({ stage: 'ready', version: pending.version });
 }
 
 const gotLock = app.requestSingleInstanceLock();
@@ -280,6 +340,11 @@ if (!gotLock) {
     ipcMain.on('kabayan:win-close', (e) => winFrom(e)?.close());
     ipcMain.handle('kabayan:win-is-maximized', (e) => winFrom(e)?.isMaximized() ?? false);
     ipcMain.handle('kabayan:check-update', () => checkForUpdates(true));
+    ipcMain.handle('kabayan:install-update', () => installPendingUpdate());
+    ipcMain.handle('kabayan:update-state', () => {
+      const s = pendingUpdate();
+      return s ? { version: s.version } : null;
+    });
 
     seedEnv();
     startServer();

@@ -16,7 +16,7 @@ import { listSkills, getSkill, saveSkill, deleteSkill } from './skills/index.js'
 import './tools/builtin.js'; // register built-in tools
 import './tools/app.js'; // register app-control tools (settings, skills)
 import './tools/workspace.js'; // register workspace file tools
-import { projectDir, uploadDir, normalizeSsh } from './tools/workspace.js';
+import { projectDir, uploadDir, normalizeSsh, remoteBrowse } from './tools/workspace.js';
 import { loadSkills, registerSkillTools } from './skills/index.js';
 import { discoverProjectContext, getProjectSkill } from './skills/project.js';
 import { initMcp, listMcpServers, addMcpServer, removeMcpServer, reconnectMcpServer } from './mcp/index.js';
@@ -582,6 +582,11 @@ route('POST', '/api/fs/mkdir', async (req, res, body, params, auth) => {
     throw httpError(400, String(e.message));
   }
   sendJson(res, 200, { ok: true, path: target });
+});
+
+// Browse directories on the SSH remote host (project picker's remote mode).
+route('GET', '/api/fs/browse-remote', async (req, res, body, params, auth, query) => {
+  sendJson(res, 200, await remoteBrowse(auth.user.id, String(query.path || '')));
 });
 
 // Memories

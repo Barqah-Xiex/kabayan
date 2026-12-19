@@ -12,6 +12,8 @@ contextBridge.exposeInMainWorld('kabayanDesktop', {
     return () => ipcRenderer.removeListener('kabayan:win-maximize-changed', handler);
   },
   checkUpdate: () => ipcRenderer.invoke('kabayan:check-update'),
+  installUpdate: () => ipcRenderer.invoke('kabayan:install-update'),
+  updateState: () => ipcRenderer.invoke('kabayan:update-state'),
   onUpdateProgress: (cb) => {
     const handler = (_e, v) => cb(v);
     ipcRenderer.on('kabayan:update-progress', handler);

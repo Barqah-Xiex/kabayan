@@ -24,7 +24,7 @@ registerTool({
       disableTools: { type: 'array', items: { type: 'string' }, description: 'Tool names to disable' },
       enableTools: { type: 'array', items: { type: 'string' }, description: 'Tool names to re-enable' },
       maxIterations: { type: 'integer', description: 'Max tool-call iterations per reply (1-100, empty/null resets to default 50)' },
-      ssh: { type: 'object', description: 'SSH remote workspace {host, user, port, remotePath, identityFile} - when set, all file/command/terminal tools run on that host. Pass null to disconnect.' },
+      ssh: { type: 'object', description: 'SSH remote workspace {host, user, port, remotePath, identityFile, password} - when set, all file/command/terminal tools run on that host. Password auth is supported (stored in settings). Pass null to disconnect.' },
     },
   },
   handler: async (args, { userId }) => {
