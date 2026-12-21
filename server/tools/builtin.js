@@ -371,7 +371,23 @@ registerTool({
 
 // --- device: control the Android device when running inside the KABAYAN APK ---
 // The APK runs a local JSON API on 127.0.0.1:8790. On desktop/server this
-// endpoint simply does not exist, so calls fail gracefully.
+// endpoint simply does not exist. Probe it (cached once up) so the tool can
+// be hidden from the prompt and calls fail with a clear message.
+let deviceApiState = null; // null = unknown, true = up, false = down
+export async function deviceApiUp() {
+  if (deviceApiState === true) return true;
+  try {
+    // Any HTTP response (even 404) means the local API server is alive;
+    // only a connection error means the APK API is not running.
+    await fetch('http://127.0.0.1:8790/', { signal: AbortSignal.timeout(800) });
+    deviceApiState = true;
+  } catch {
+    deviceApiState = false;
+  }
+  return deviceApiState === true;
+}
+deviceApiUp(); // warm the probe at startup
+
 registerTool({
   name: 'device',
   description: 'Control the Android device (only works inside the KABAYAN Android app). Actions: info, battery, vibrate {ms}, toast {text}, notify {title,text}, flashlight {on}, volume {level 0-100}, clipboard {text}, open {url}.',
@@ -388,6 +404,9 @@ registerTool({
     },
   },
   handler: async (args, { signal }) => {
+    if (!(await deviceApiUp())) {
+      throw new Error('Device control hanya tersedia di dalam aplikasi Android KABAYAN (API lokal 127.0.0.1:8790 tidak merespons). Fitur ini tidak bisa dipakai dari browser atau server desktop.');
+    }
     const { action, ...rest } = args;
     const method = ['info', 'battery'].includes(action) ? 'GET' : 'POST';
     const res = await fetch(`http://127.0.0.1:8790/device/${action}`, {

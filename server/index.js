@@ -16,7 +16,9 @@ import { listSkills, getSkill, saveSkill, deleteSkill } from './skills/index.js'
 import './tools/builtin.js'; // register built-in tools
 import './tools/app.js'; // register app-control tools (settings, skills)
 import './tools/workspace.js'; // register workspace file tools
+import './tools/docs.js'; // register document-generation tools (docx/xlsx/pdf)
 import { projectDir, uploadDir, normalizeSsh, remoteBrowse } from './tools/workspace.js';
+import { exportDir as docsExportDir } from './tools/docs.js';
 import { loadSkills, registerSkillTools } from './skills/index.js';
 import { discoverProjectContext, getProjectSkill } from './skills/project.js';
 import { initMcp, listMcpServers, addMcpServer, removeMcpServer, reconnectMcpServer } from './mcp/index.js';
@@ -309,6 +311,8 @@ route('POST', '/api/chat', async (req, res, body, params, auth) => {
         else if (e.type === 'tool') sseSend(res, 'tool', e);
         else if (e.type === 'file') sseSend(res, 'file', e);
         else if (e.type === 'command') sseSend(res, 'command', e);
+        else if (e.type === 'download') sseSend(res, 'download', e);
+        else if (e.type === 'context') sseSend(res, 'context', e);
         else if (e.type === 'done') sseSend(res, 'done', { text: e.text });
         else if (e.type === 'error') sseSend(res, 'error', e);
       },
@@ -486,6 +490,24 @@ route('PUT', '/api/settings', async (req, res, body, params, auth) => {
   sendJson(res, 200, { settings });
 });
 
+// Server .env editor - the file config.js loads at startup (API keys, PORT,
+// feature flags). Changes only take effect after a service restart.
+const ENV_FILE = path.join(ROOT, '.env');
+route('GET', '/api/env', async (req, res) => {
+  const text = await fs.promises.readFile(ENV_FILE, 'utf8').catch(() => null);
+  sendJson(res, 200, { path: ENV_FILE, exists: text !== null, text: text ?? '' });
+});
+route('PUT', '/api/env', async (req, res, body) => {
+  if (typeof body.text !== 'string') throw httpError(400, 'text must be a string');
+  if (body.text.length > 64 * 1024) throw httpError(400, '.env too large (max 64KB)');
+  // Reject NUL bytes; everything else is the user's own config file.
+  if (body.text.includes('\0')) throw httpError(400, 'Invalid .env content');
+  const tmp = `${ENV_FILE}.tmp-${process.pid}`;
+  await fs.promises.writeFile(tmp, body.text, { mode: 0o600 });
+  await fs.promises.rename(tmp, ENV_FILE);
+  sendJson(res, 200, { ok: true, restartRequired: true });
+});
+
 // Storage shortcuts for the project picker - home dir plus mounted volumes
 // (SD cards on Android, /media+/mnt on Linux, /Volumes on macOS).
 async function storageRoots() {
@@ -587,6 +609,49 @@ route('POST', '/api/fs/mkdir', async (req, res, body, params, auth) => {
 // Browse directories on the SSH remote host (project picker's remote mode).
 route('GET', '/api/fs/browse-remote', async (req, res, body, params, auth, query) => {
   sendJson(res, 200, await remoteBrowse(auth.user.id, String(query.path || '')));
+});
+
+// Download a generated/user file. Supports "@exports/..." and "@uploads/..."
+// (always local) plus plain paths inside the local project dir. SSH remote
+// project files cannot be downloaded.
+const DOWNLOAD_MIME = {
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  '.pdf': 'application/pdf',
+  '.csv': 'text/csv', '.md': 'text/markdown', '.txt': 'text/plain',
+  '.html': 'text/html', '.json': 'application/json', '.zip': 'application/zip',
+};
+route('GET', '/api/files/download', async (req, res, body, params, auth, query) => {
+  const rel = String(query.path || '');
+  if (!rel || rel.length > 600 || rel.includes('..') || rel.includes('\\') || rel.includes('\0')) {
+    throw httpError(400, 'Invalid file path');
+  }
+  let base = null, abs = null;
+  if (rel.startsWith('@exports/')) {
+    base = docsExportDir(auth.user.id);
+    abs = path.resolve(base, rel.slice('@exports/'.length));
+  } else if (rel.startsWith('@uploads/')) {
+    base = uploadDir(auth.user.id);
+    abs = path.resolve(base, rel.slice('@uploads/'.length));
+  } else {
+    const proj = await projectDir(auth.user.id);
+    // SSH workspaces return a "user@host:/path" label, not an absolute path.
+    if (!path.isAbsolute(proj)) throw httpError(400, 'Remote (SSH) files cannot be downloaded');
+    base = proj;
+    abs = path.resolve(proj, rel);
+  }
+  if (abs !== base && !abs.startsWith(base + path.sep)) throw httpError(400, 'Invalid file path');
+  const st = await fs.promises.stat(abs).catch(() => null);
+  if (!st?.isFile()) throw httpError(404, 'File not found');
+  if (st.size > 200 * 1024 * 1024) throw httpError(413, 'File too large');
+  const name = path.basename(abs);
+  res.writeHead(200, {
+    'Content-Type': DOWNLOAD_MIME[path.extname(name).toLowerCase()] || 'application/octet-stream',
+    'Content-Length': st.size,
+    'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(name)}`,
+    'Cache-Control': 'no-store',
+  });
+  fs.createReadStream(abs).pipe(res);
 });
 
 // Memories

@@ -1,6 +1,6 @@
 {
   "name": "kabayan-desktop",
-  "version": "0.1.28",
+  "version": "0.1.31",
   "private": true,
   "description": "KABAYAN - Autonomous AI Agent desktop app",
   "main": "main.cjs",

@@ -55,9 +55,10 @@ export async function discoverProjectContext(userId) {
   const hit = cache.get(userId);
   if (hit && Date.now() - hit.at < CACHE_MS) return hit.value;
 
-  const value = { instructions: [], skills: [], root: null };
+  const value = { instructions: [], skills: [], root: null, backend: null };
   try {
     const backend = await projectBackend(userId);
+    value.backend = backend.kind || null;
     value.root = await projectDir(userId);
     const abs = rel => path.posix.join(backend.root, rel);
     let budget = MAX_TOTAL_BYTES;
@@ -114,8 +115,12 @@ export async function getProjectSkill(userId, name) {
 }
 
 export function projectContextSection(ctx) {
-  if (!ctx || (!ctx.instructions.length && !ctx.skills.length)) return '';
+  const sshNote = ctx?.backend === 'ssh'
+    ? `Workspace backend: SSH remote host (root: ${ctx.root || 'remote'}). "This device/server/host" refers to that REMOTE machine - inspect it with run_command (hostname, uname -a, uptime, free -h, df -h, lsblk). The "device" tool only controls the local Android app and does not apply here.`
+    : '';
+  if (!ctx || (!ctx.instructions.length && !ctx.skills.length && !sshNote)) return '';
   const parts = ['\nProject context (files found in the mounted project - follow them):'];
+  if (sshNote) parts.push(sshNote);
   for (const ins of ctx.instructions) {
     parts.push(`\n--- ${ins.path} ---\n${ins.content}`);
   }

@@ -6,9 +6,9 @@ import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import '@xterm/xterm/css/xterm.css'
 import {
-  api, streamChat, getToken, setToken, uploadFile,
+  api, streamChat, getToken, setToken, uploadFile, downloadFile,
   type User, type Conversation, type ChatMessage, type Memory, type ModelInfo, type FileEditEvent, type CommandEvent, type CustomProvider,
-  type Attachment,
+  type Attachment, type DownloadEvent,
   type McpServerInfo, type CustomToolInfo, type ToolInfo, type SshConfig,
 } from './api'
 
@@ -284,6 +284,7 @@ function Sidebar(props: {
   onOpenProject: () => void
   onOpenSsh: () => void
   onOpenIntegrations: () => void
+  onOpenEnv: () => void
   onOpenSkills: () => void
   onOpenGuide: () => void
   onOpenGuild: () => void
@@ -446,6 +447,9 @@ function Sidebar(props: {
             </button>
             <button className="kx-btn kx-btn-ghost kx-btn-sm !justify-start" onClick={props.onOpenIntegrations}>
               <MenuIcon><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></MenuIcon>Integrations
+            </button>
+            <button className="kx-btn kx-btn-ghost kx-btn-sm !justify-start" onClick={props.onOpenEnv}>
+              <MenuIcon><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></MenuIcon>.env
             </button>
             <button className="kx-btn kx-btn-ghost kx-btn-sm !justify-start" onClick={props.onOpenSkills}>
               <MenuIcon><path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"/></MenuIcon>Skills
@@ -621,6 +625,34 @@ function DiffView({ file }: { file: FileEditEvent }) {
   )
 }
 
+// ---------- Downloadable file card (generated docs, exports) ----------
+function DownloadCard({ d }: { d: DownloadEvent }) {
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState('')
+  const ext = d.name.split('.').pop()?.toUpperCase() || 'FILE'
+  const sizeKb = d.size >= 1024 * 1024 ? `${(d.size / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(d.size / 1024))} KB`
+  return (
+    <div className="rounded-lg border border-base-300 bg-base-200/60 px-3 py-2 text-xs mb-1 flex items-center gap-2">
+      <span className="text-primary text-base leading-none">⤓</span>
+      <div className="min-w-0 flex-1">
+        <div className="font-semibold truncate">{d.name}</div>
+        <div className="opacity-50">{ext} · {sizeKb}</div>
+      </div>
+      <button
+        className="kx-btn kx-btn-sm kx-btn-primary shrink-0"
+        disabled={busy}
+        onClick={async () => {
+          setBusy(true); setErr('')
+          try { await downloadFile(d.path, d.name) } catch (e: any) { setErr(e.message || 'Download failed') }
+          setBusy(false)
+        }}>
+        {busy ? <span className="loading loading-spinner loading-xs" /> : 'Download'}
+      </button>
+      {err && <span className="text-error shrink-0">{err}</span>}
+    </div>
+  )
+}
+
 // ---------- Command output (terminal-style) ----------
 function CommandCard({ cmd }: { cmd: CommandEvent }) {
   const [open, setOpen] = useState(true)
@@ -658,7 +690,8 @@ type LiveSeg =
   | { kind: 'tool'; t: ToolEvent }
   | { kind: 'command'; c: CommandEvent }
   | { kind: 'file'; f: FileEditEvent }
-interface LiveMsg extends ChatMessage { streaming?: boolean; tools?: ToolEvent[]; files?: FileEditEvent[]; commands?: CommandEvent[]; needsContinue?: boolean; stopped?: boolean; segments?: LiveSeg[]; _cid?: string }
+  | { kind: 'download'; d: DownloadEvent }
+interface LiveMsg extends ChatMessage { streaming?: boolean; tools?: ToolEvent[]; files?: FileEditEvent[]; commands?: CommandEvent[]; downloads?: DownloadEvent[]; needsContinue?: boolean; stopped?: boolean; segments?: LiveSeg[]; context?: { chars?: number; budget?: number; keepTail?: number; iteration?: number; usage?: any }; _cid?: string }
 interface QueueItem { text: string; files: Attachment[] }
 
 // Short human-readable detail for a tool call's args (like Copilot's activity line)
@@ -674,6 +707,7 @@ function toolDetail(t: ToolEvent): string {
     case 'forget_memory': return s(a.id)
     case 'calculator': return s(a.expression)
     case 'run_command': return s(a.command, 100)
+    case 'create_document': return s(a.filename || a.format)
     case 'load_skill': return s(a.name)
     case 'current_time': case 'get_usage': return ''
     default: return ''
@@ -715,6 +749,8 @@ function MessageBubble({ m, onContinue }: { m: LiveMsg; onContinue?: () => void 
   if (m.role === 'tool') return null
   const isUser = m.role === 'user'
   const runningTool = m.streaming ? m.tools?.find(t => t.status === 'running') : undefined
+  const ctxUsage = m.context?.usage || {}
+  const cachedTok = ctxUsage.prompt_tokens_details?.cached_tokens ?? ctxUsage.usage_evidence?.cacheRead?.tokens ?? 0
   return (
     <div className={`flex ${isUser ? 'justify-end' : 'justify-start'} mb-4`}>
       <div className={`max-w-[85%] md:max-w-[75%] rounded-2xl px-4 py-3
@@ -731,6 +767,7 @@ function MessageBubble({ m, onContinue }: { m: LiveMsg; onContinue?: () => void 
               if (s.kind === 'text') return <div key={i}><Markdown text={s.text} /></div>
               if (s.kind === 'tool') return <div key={i} className="flex flex-wrap gap-1"><ToolChip t={s.t} /></div>
               if (s.kind === 'command') return <CommandCard key={i} cmd={s.c} />
+              if (s.kind === 'download') return <DownloadCard key={i} d={s.d} />
               return <DiffView key={i} file={s.f} />
             })}
           </div>
@@ -747,6 +784,17 @@ function MessageBubble({ m, onContinue }: { m: LiveMsg; onContinue?: () => void 
             )}
             {isUser ? <div className="whitespace-pre-wrap text-sm">{m.content}</div> : <Markdown text={m.content || (m.streaming ? '…' : '')} />}
           </>
+        )}
+        {m.context && (
+          <div className="mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[10px] font-mono opacity-50">
+            <span title={`Konteks dikirim ke model (budget ${Math.round((m.context.budget || 0) / 1024)}KB)`}>
+              konteks ~{Math.round((m.context.chars || 0) / 1024)}KB
+            </span>
+            {ctxUsage.prompt_tokens ? <span title="Token input (prompt)">in {Number(ctxUsage.prompt_tokens).toLocaleString('id-ID')} tok</span> : null}
+            {ctxUsage.completion_tokens ? <span title="Token output (completion)">out {Number(ctxUsage.completion_tokens).toLocaleString('id-ID')} tok</span> : null}
+            {cachedTok ? <span className="text-success" title="Token yang kena prompt cache">cache {Number(cachedTok).toLocaleString('id-ID')} tok</span> : null}
+            {m.context.iteration && m.context.iteration > 1 ? <span title="Iterasi agent">iter {m.context.iteration}</span> : null}
+          </div>
         )}
         {m.needsContinue && !m.streaming && (
           <div className="mt-3 rounded-xl border border-base-300 bg-base-200/60 p-3 text-sm">
@@ -1619,6 +1667,72 @@ function SshModal({ open, onClose }: { open: boolean; onClose: () => void }) {
   )
 }
 
+// ---------- App .env editor ----------
+// Edits the server's own .env (API keys, PORT, feature flags) - the file
+// config.js loads at startup. Saved changes need a service restart.
+function EnvModal({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const [envPath, setEnvPath] = useState('')
+  const [text, setText] = useState('')
+  const [orig, setOrig] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [saved, setSaved] = useState(false)
+
+  useEffect(() => {
+    if (!open) return
+    setError(''); setSaved(false)
+    api.getEnv().then(r => { setEnvPath(r.path); setText(r.text); setOrig(r.text) }).catch(e => setError(e.message))
+  }, [open])
+
+  const dirty = text !== orig
+  const save = async () => {
+    setBusy(true); setError(''); setSaved(false)
+    try {
+      await api.saveEnv(text)
+      setOrig(text); setSaved(true)
+    } catch (e: any) { setError(e.message) }
+    finally { setBusy(false) }
+  }
+
+  if (!open) return null
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onClick={onClose}>
+      <div className="w-full max-w-2xl rounded-2xl border border-base-300 bg-base-100 shadow-2xl flex flex-col max-h-[85vh]" onClick={e => e.stopPropagation()}>
+        <div className="flex items-center px-5 pt-4 pb-2">
+          <h2 className="font-bold text-secondary">Environment (.env)</h2>
+          <div className="flex-1" />
+          <button className="kx-btn kx-btn-ghost kx-btn-sm" onClick={onClose}>✕</button>
+        </div>
+        <div className="px-5 pb-2">
+          <p className="text-[11px] opacity-50 font-mono truncate">{envPath || '.env'}</p>
+          <p className="text-[11px] opacity-50 mt-1">
+            Variabel environment server KABAYAN (API keys, PORT, feature flags).
+            Perubahan baru aktif setelah service di-restart.
+          </p>
+        </div>
+        <div className="flex-1 overflow-y-auto px-5 pb-2">
+          <textarea
+            className="kx-field text-xs font-mono w-full h-72"
+            spellCheck={false}
+            placeholder={'KEY=value\n# komentar'}
+            value={text}
+            onChange={e => { setText(e.target.value); setSaved(false) }}
+          />
+        </div>
+        <div className="flex items-center gap-2 px-5 pb-4">
+          <button className="kx-btn kx-btn-primary kx-btn-sm" disabled={busy || !dirty} onClick={save}>
+            {busy ? 'Saving…' : 'Save .env'}
+          </button>
+          <button className="kx-btn kx-btn-ghost kx-btn-sm" disabled={busy}
+            onClick={() => { setText(orig); setSaved(false) }}>Reset</button>
+          {saved && <span className="text-xs text-success">Tersimpan - restart service untuk apply</span>}
+          {error && <span className="text-xs text-error">{error}</span>}
+        </div>
+      </div>
+    </div>
+  )
+}
+
 // ---------- Integrations (MCP servers + custom tools) ----------
 const STATE_STYLE: Record<string, string> = {
   connected: 'bg-emerald-500/20 text-emerald-300',
@@ -1643,6 +1757,8 @@ function IntegrationsModal({ open, onClose, disabledTools, onToggleTool }: { ope
   const [mArgs, setMArgs] = useState('')
   const [mEnv, setMEnv] = useState('')
   const [mCwd, setMCwd] = useState('')
+  const [mJson, setMJson] = useState('')
+  const [mJsonBusy, setMJsonBusy] = useState(false)
   // Custom tool form
   const [cName, setCName] = useState('')
   const [cDesc, setCDesc] = useState('')
@@ -1683,6 +1799,46 @@ function IntegrationsModal({ open, onClose, disabledTools, onToggleTool }: { ope
       await refresh()
     } catch (e: any) { setError(e.message) }
     finally { setBusy(false) }
+  }
+
+  const importMcpJson = async () => {
+    setMJsonBusy(true); setError('')
+    try {
+      const parsed = JSON.parse(mJson)
+      const map = parsed?.mcpServers && typeof parsed.mcpServers === 'object'
+        ? parsed.mcpServers
+        : (parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null)
+      if (!map) throw new Error('JSON harus object berisi "mcpServers" atau map nama → config')
+      const entries = Object.entries(map).filter(([, v]) => v && typeof v === 'object') as [string, any][]
+      if (!entries.length) throw new Error('Tidak ada server ditemukan di JSON')
+      const errors: string[] = []
+      let added = 0
+      for (const [name, cfg] of entries) {
+        try {
+          if (cfg.command) {
+            await api.addMcpServer({
+              name, command: String(cfg.command),
+              args: Array.isArray(cfg.args) ? cfg.args.map(String) : undefined,
+              env: cfg.env && typeof cfg.env === 'object' ? cfg.env : undefined,
+              cwd: cfg.cwd ? String(cfg.cwd) : undefined,
+            })
+          } else if (cfg.url) {
+            await api.addMcpServer({
+              name, url: String(cfg.url),
+              headers: cfg.headers && typeof cfg.headers === 'object' ? cfg.headers : undefined,
+            })
+          } else {
+            errors.push(`${name}: tidak ada command/url`)
+            continue
+          }
+          added++
+        } catch (e: any) { errors.push(`${name}: ${e.message}`) }
+      }
+      setMJson('')
+      await refresh()
+      if (errors.length) setError(`${added} server ditambahkan. Gagal: ${errors.join(' · ')}`)
+    } catch (e: any) { setError(e.message) }
+    finally { setMJsonBusy(false) }
   }
 
   const addTool = async () => {
@@ -1779,6 +1935,23 @@ function IntegrationsModal({ open, onClose, disabledTools, onToggleTool }: { ope
                 )}
                 <button className="kx-btn kx-btn-primary kx-btn-sm self-start" disabled={busy || !mName.trim() || (mTransport === 'http' ? !mUrl.trim() : !mCommand.trim())} onClick={addMcp}>
                   {busy ? 'Connecting…' : 'Connect'}
+                </button>
+              </div>
+              <div className="rounded-lg border border-base-300 p-3 flex flex-col gap-2">
+                <p className="text-xs font-semibold opacity-70">IMPORT mcpServers JSON</p>
+                <p className="text-[11px] opacity-50">
+                  Paste config gaya Claude Desktop/Cursor — semua server di dalamnya langsung didaftarkan.
+                  Format: <code className="font-mono">{'{"mcpServers":{"nama":{"command":"…","args":[…],"env":{…}} atau {"url":"https://…","headers":{…}}}}'}</code>
+                </p>
+                <textarea
+                  className="kx-field text-xs font-mono w-full"
+                  rows={6}
+                  placeholder={'{\n  "mcpServers": {\n    "Roblox_Studio": {\n      "command": "cmd.exe",\n      "args": ["/c", "cd /d %LOCALAPPDATA%\\Roblox && .\\mcp.bat"]\n    }\n  }\n}'}
+                  value={mJson}
+                  onChange={e => setMJson(e.target.value)}
+                />
+                <button className="kx-btn kx-btn-primary kx-btn-sm self-start" disabled={mJsonBusy || !mJson.trim()} onClick={importMcpJson}>
+                  {mJsonBusy ? 'Importing…' : 'Import Servers'}
                 </button>
               </div>
             </div>
@@ -2256,6 +2429,16 @@ export default function App() {
     try { localStorage.setItem('kabayan:model', m) } catch {}
   }
   const [thinkOn, setThinkOn] = useState(false)
+  // Context stats dari event `context` terakhir (pesan assistant terbaru).
+  const lastContext = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const c = (messages[i] as LiveMsg).context
+      if (c) return c
+    }
+    return null
+  }, [messages])
+  const lastCtxUsage = lastContext?.usage || {}
+  const lastCtxCached = lastCtxUsage.prompt_tokens_details?.cached_tokens ?? lastCtxUsage.usage_evidence?.cacheRead?.tokens ?? 0
   const [toolInfo, setToolInfo] = useState<{ tools: { name: string; description: string }[]; skills: { name: string; description: string }[] }>({ tools: [], skills: [] })
   const [debugOpen, setDebugOpen] = useState(false)
   const [termOpen, setTermOpen] = useState(false)
@@ -2266,12 +2449,13 @@ export default function App() {
   const [projectOpen, setProjectOpen] = useState(false)
   const [sshOpen, setSshOpen] = useState(false)
   const [integrationsOpen, setIntegrationsOpen] = useState(false)
+  const [envOpen, setEnvOpen] = useState(false)
   const [skillsOpen, setSkillsOpen] = useState(false)
   const [guideOpen, setGuideOpen] = useState(false)
   const [guildOpen, setGuildOpen] = useState(false)
   const [profileOpen, setProfileOpen] = useState(false)
   const [disabledTools, setDisabledTools] = useState<string[]>([])
-  const [projectInfo, setProjectInfo] = useState<{ path: string | null; cwd: string }>({ path: null, cwd: '' })
+  const [projectInfo, setProjectInfo] = useState<{ path: string | null; cwd: string; ssh?: SshConfig | null }>({ path: null, cwd: '' })
   const [debugLog, setDebugLog] = useState<DebugEntry[]>([])
   const scrollRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
@@ -2311,7 +2495,7 @@ export default function App() {
         api.apikeyStatus().then(setApikey).catch(() => {})
         api.listModels().then(r => setModels(r.models)).catch(() => {})
         api.listTools().then(r => setToolInfo({ tools: r.tools, skills: r.skills })).catch(() => {})
-        api.getSettings().then(r => { setDisabledTools(r.settings.disabledTools || []); setProjectInfo({ path: r.settings.projectPath || null, cwd: r.cwd || '' }) }).catch(() => {})
+        api.getSettings().then(r => { setDisabledTools(r.settings.disabledTools || []); setProjectInfo({ path: r.settings.projectPath || null, cwd: r.cwd || '', ssh: r.settings.ssh || null }) }).catch(() => {})
       } catch { setToken(null) }
       setAuthChecked(true)
     })()
@@ -2324,7 +2508,7 @@ export default function App() {
   // Refresh project info when the picker closes (path may have changed)
   useEffect(() => {
     if (projectOpen) return
-    api.getSettings().then(r => setProjectInfo({ path: r.settings.projectPath || null, cwd: r.cwd || '' })).catch(() => {})
+    api.getSettings().then(r => setProjectInfo({ path: r.settings.projectPath || null, cwd: r.cwd || '', ssh: r.settings.ssh || null })).catch(() => {})
   }, [projectOpen])
 
   // -think variants are hidden from the picker; the toggle appends the suffix.
@@ -2491,6 +2675,16 @@ export default function App() {
           })
           dbg('command', c.status === 'running' ? `$ ${c.command}` : `$ ${c.command} → exit ${c.exitCode ?? '-'} (${((c.durationMs ?? 0) / 1000).toFixed(1)}s)`, c.output)
         },
+        onDownload: (d) => {
+          updateLive(m => ({ ...m, downloads: [...(m.downloads || []), d], segments: [...(m.segments || []), { kind: 'download' as const, d }] }))
+          dbg('download', `${d.name} (${d.size} bytes)`, d)
+        },
+        onContext: (c) => {
+          updateLive(m => ({ ...m, context: c }))
+          const u = c.usage || {}
+          const cached = u.prompt_tokens_details?.cached_tokens ?? u.usage_evidence?.cacheRead?.tokens
+          dbg('context', `~${Math.round((c.chars || 0) / 1024)}KB/${Math.round((c.budget || 0) / 1024)}KB · iter ${c.iteration}${u.prompt_tokens ? ` · in ${u.prompt_tokens.toLocaleString()} tok` : ''}${u.completion_tokens ? ` out ${u.completion_tokens.toLocaleString()} tok` : ''}${cached ? ` · cache ${Number(cached).toLocaleString()} tok` : ''}`)
+        },
         onDone: (cid) => { updateLive(m => ({ ...m, streaming: false })); dbg('done', `conversationId=${cid ?? ''}`) },
         onError: (msg) => {
           updateLive(m => {
@@ -2566,7 +2760,7 @@ export default function App() {
       </DeskShell>
     )
   }
-  if (!user) return <DeskShell><AuthScreen onLoggedIn={() => { api.me().then(r => setUser(r.user)); refreshConversations(); refreshMemories(); api.apikeyStatus().then(setApikey).catch(() => {}); api.getSettings().then(r => { setDisabledTools(r.settings.disabledTools || []); setProjectInfo({ path: r.settings.projectPath || null, cwd: r.cwd || '' }) }).catch(() => {}) }} /></DeskShell>
+  if (!user) return <DeskShell><AuthScreen onLoggedIn={() => { api.me().then(r => setUser(r.user)); refreshConversations(); refreshMemories(); api.apikeyStatus().then(setApikey).catch(() => {}); api.getSettings().then(r => { setDisabledTools(r.settings.disabledTools || []); setProjectInfo({ path: r.settings.projectPath || null, cwd: r.cwd || '', ssh: r.settings.ssh || null }) }).catch(() => {}) }} /></DeskShell>
 
   return (
     <DeskShell>
@@ -2587,6 +2781,7 @@ export default function App() {
         onOpenProject={() => { setProjectOpen(true); if (window.innerWidth < 1024) setSidebarOpen(false) }}
         onOpenSsh={() => { setSshOpen(true); if (window.innerWidth < 1024) setSidebarOpen(false) }}
         onOpenIntegrations={() => { setIntegrationsOpen(true); if (window.innerWidth < 1024) setSidebarOpen(false) }}
+        onOpenEnv={() => { setEnvOpen(true); if (window.innerWidth < 1024) setSidebarOpen(false) }}
         onOpenSkills={() => { setSkillsOpen(true); if (window.innerWidth < 1024) setSidebarOpen(false) }}
         onOpenGuide={() => { setGuideOpen(true); if (window.innerWidth < 1024) setSidebarOpen(false) }}
         onOpenGuild={() => { setGuildOpen(true); if (window.innerWidth < 1024) setSidebarOpen(false) }}
@@ -2755,13 +2950,35 @@ export default function App() {
                   think
                 </label>
               )}
+              {lastContext && (
+                <span
+                  className="hidden md:inline-flex items-center gap-1 rounded-full bg-base-300 px-2.5 py-1 text-[10px] font-mono opacity-70 select-none"
+                  title={`Konteks dikirim ke model · budget ${Math.round((lastContext.budget || 0) / 1024)}KB${lastContext.iteration && lastContext.iteration > 1 ? ` · iterasi ${lastContext.iteration}` : ''}`}>
+                  <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="opacity-70">
+                    <ellipse cx="12" cy="5" rx="9" ry="3" /><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5" /><path d="M3 12c0 1.66 4 3 9 3s9-1.34 9-3" />
+                  </svg>
+                  ~{Math.round((lastContext.chars || 0) / 1024)}KB
+                  {lastCtxUsage.prompt_tokens ? ` · ${Number(lastCtxUsage.prompt_tokens).toLocaleString('id-ID')} tok` : ''}
+                  {lastCtxCached ? <span className="text-success"> · cache {Number(lastCtxCached).toLocaleString('id-ID')}</span> : ''}
+                </span>
+              )}
               <div className="flex-1" />
               <button className="kx-btn kx-btn-ghost kx-btn-sm !gap-1.5 max-w-56 truncate" onClick={() => setProjectOpen(true)}
-                title={`Project folder: ${projectInfo.cwd || 'sandbox workspace'}`}>
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="shrink-0 text-secondary">
-                  <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
-                </svg>
-                <span className="truncate">{projectInfo.path ? projectInfo.path.split('/').filter(Boolean).pop() : 'sandbox'}</span>
+                title={projectInfo.ssh ? `SSH workspace: ${projectInfo.cwd || projectInfo.ssh.host}` : `Project folder: ${projectInfo.cwd || 'sandbox workspace'}`}>
+                {projectInfo.ssh ? (
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="shrink-0 text-secondary">
+                    <rect x="2" y="3" width="20" height="7" rx="2" /><rect x="2" y="14" width="20" height="7" rx="2" /><path d="M6 6.5h.01M6 17.5h.01" />
+                  </svg>
+                ) : (
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="shrink-0 text-secondary">
+                    <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
+                  </svg>
+                )}
+                <span className="truncate">
+                  {projectInfo.ssh
+                    ? (projectInfo.cwd || `${projectInfo.ssh.user ? `${projectInfo.ssh.user}@` : ''}${projectInfo.ssh.host}:${projectInfo.ssh.remotePath || '~'}`)
+                    : (projectInfo.path ? projectInfo.path.split('/').filter(Boolean).pop() : 'sandbox')}
+                </span>
               </button>
             </div>
           </div>
@@ -2782,6 +2999,7 @@ export default function App() {
         setDisabledTools(next)
         try { await api.saveSettings({ disabledTools: next }) } catch { setDisabledTools(disabledTools) }
       }} />
+      <EnvModal open={envOpen} onClose={() => setEnvOpen(false)} />
       <SkillsModal open={skillsOpen} onClose={() => setSkillsOpen(false)} onInstallCommand={runTermCommand} />
       <GuideModal open={guideOpen} onClose={() => setGuideOpen(false)} />
       <GuildModal open={guildOpen} onClose={() => setGuildOpen(false)} />

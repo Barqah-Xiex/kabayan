@@ -100,6 +100,7 @@ export async function* streamChat({ messages, model = config.brainxiex.model, si
   let buffer = '';
   let full = '';
   let reasoning = '';
+  let reasoningLive = false;
   let usage = null;
   let quota = null;
   let finishReason = null;
@@ -113,17 +114,55 @@ export async function* streamChat({ messages, model = config.brainxiex.model, si
       const events = buffer.split('\n\n');
       buffer = events.pop();
       for (const evt of events) {
+        let event = '';
+        const dataLines = [];
         for (const line of evt.split('\n')) {
-          if (!line.startsWith('data:')) continue;
-          const data = line.slice(5).trim();
+          if (line.startsWith('event:')) event = line.slice(6).trim();
+          else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
+        }
+        for (const data of dataLines) {
           if (!data || data === '[DONE]') continue;
           let payload;
           try { payload = JSON.parse(data); } catch { continue; }
+
+          // Think mode: reasoning di-stream live sebagai token per chunk,
+          // lalu diikuti event `thought` terstruktur sebelum jawaban.
+          if (event === 'thought_chunk') {
+            const t = `${payload?.content || payload?.text || ''}`;
+            if (t) { reasoning += t; reasoningLive = true; yield { type: 'reasoning', text: t }; }
+            continue;
+          }
+          if (event === 'thought') {
+            if (payload?.type === 'reasoning') {
+              const t = `${payload?.content || ''}`;
+              const fresh = reasoning && t.startsWith(reasoning) ? t.slice(reasoning.length) : (!reasoning ? t : '');
+              if (fresh) { reasoning += fresh; reasoningLive = true; yield { type: 'reasoning', text: fresh }; }
+            }
+            continue;
+          }
+
           if (payload?.error) { providerError = payload.error; continue; }
           if (payload.usage) usage = payload.usage;
           if (payload.apikey) quota = payload.apikey;
           const fr = payload?.choices?.[0]?.finish_reason;
           if (fr) finishReason = fr;
+
+          // Reasoning harus di-emit SEBELUM delta jawaban supaya segmen
+          // thinking tampil di atas teks di UI (urutan = proses aslinya).
+          // Dilewati kalau reasoning sudah di-stream via event thoughts.
+          if (!reasoningLive) {
+            const rDelta =
+              payload?.choices?.[0]?.delta?.reasoning_content ??
+              payload?.choices?.[0]?.message?.reasoning_content ??
+              payload?.reasoning_content ??
+              '';
+            if (rDelta) {
+              const rFresh = reasoning && rDelta.startsWith(reasoning) ? rDelta.slice(reasoning.length) : (!reasoning ? rDelta : '');
+              if (rFresh) { reasoning += rFresh; yield { type: 'reasoning', text: rFresh }; }
+              else if (!reasoning) { reasoning = rDelta; yield { type: 'reasoning', text: rDelta }; }
+            }
+          }
+
           const delta =
             payload?.choices?.[0]?.delta?.content ??
             payload?.choices?.[0]?.message?.content ??
@@ -133,18 +172,6 @@ export async function* streamChat({ messages, model = config.brainxiex.model, si
             const fresh = full && delta.startsWith(full) ? delta.slice(full.length) : (!full ? delta : '');
             if (fresh) { full += fresh; yield { type: 'delta', text: fresh }; }
             else if (!full) { full = delta; yield { type: 'delta', text: delta }; }
-          }
-          // -think models return chain-of-thought in reasoning_content
-          // (delta, message, or top-level - cumulative like content).
-          const rDelta =
-            payload?.choices?.[0]?.delta?.reasoning_content ??
-            payload?.choices?.[0]?.message?.reasoning_content ??
-            payload?.reasoning_content ??
-            '';
-          if (rDelta) {
-            const rFresh = reasoning && rDelta.startsWith(reasoning) ? rDelta.slice(reasoning.length) : (!reasoning ? rDelta : '');
-            if (rFresh) { reasoning += rFresh; yield { type: 'reasoning', text: rFresh }; }
-            else if (!reasoning) { reasoning = rDelta; yield { type: 'reasoning', text: rDelta }; }
           }
         }
       }

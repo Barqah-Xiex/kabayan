@@ -3,6 +3,7 @@ import { resolveModel } from '../providers/index.js';
 import { skillsPromptSection } from '../skills/index.js';
 import { discoverProjectContext, projectContextSection } from '../skills/project.js';
 import { listTools, executeTool, toolNames, inferToolName } from '../tools/registry.js';
+import { deviceApiUp } from '../tools/builtin.js';
 import * as store from '../storage/service.js';
 import { config } from '../config.js';
 
@@ -12,6 +13,11 @@ const MAX_ITERATIONS = Number(process.env.KABAYAN_MAX_ITERATIONS) || 50;
 const RUN_TIMEOUT_MS = Number(process.env.KABAYAN_RUN_TIMEOUT_MS) || 10 * 60 * 1000;
 const MAX_HISTORY = 60;
 const MAX_EMPTY_RETRIES = 2;
+// Context budget: dipangkas proaktif sebelum payload melebihi kapasitas model.
+const CONTEXT_CHAR_BUDGET = Number(process.env.KABAYAN_CONTEXT_BUDGET) || 56 * 1024;
+const CONTEXT_KEEP_TAIL = Number(process.env.KABAYAN_CONTEXT_KEEP_TAIL) || 10;
+const SINGLE_MSG_CHAR_CAP = 32 * 1024;
+const CTX_NOTE_PREFIX = '[ctx-memory]';
 
 // After an empty provider response, older turns are compressed into a
 // temporary-memory note and only the recent tail is resent - avoids
@@ -33,6 +39,67 @@ function trimForRetry(messages, keepTail = 8) {
     { role: 'system', content: `Temporary memory - earlier turns trimmed after an empty response:\n${memory}` },
     ...rest.slice(tailStart),
   ];
+}
+
+function msgChars(m) {
+  if (typeof m.content === 'string') return m.content.length;
+  if (m.content == null) return 0;
+  try { return JSON.stringify(m.content).length; } catch { return 0; }
+}
+
+// Proactive context management: keep every provider call under budget.
+// 1) Cap single oversized messages (e.g. giant tool results) head+tail.
+// 2) Compress the oldest non-system turns into a rolling [ctx-memory]
+//    system note, keeping system prompts and the recent tail intact.
+// Returns the resulting payload size in chars.
+function enforceContextBudget(messages, emit) {
+  const total = () => messages.reduce((n, m) => n + msgChars(m), 0);
+  let size = total();
+  if (size <= CONTEXT_CHAR_BUDGET) return size;
+
+  for (const m of messages) {
+    if (typeof m.content === 'string' && m.content.length > SINGLE_MSG_CHAR_CAP) {
+      const head = Math.floor(SINGLE_MSG_CHAR_CAP * 0.7);
+      m.content = `${m.content.slice(0, head)}\n…[${m.content.length - SINGLE_MSG_CHAR_CAP} chars omitted]…\n${m.content.slice(-(SINGLE_MSG_CHAR_CAP - head))}`;
+    }
+  }
+  size = total();
+  if (size <= CONTEXT_CHAR_BUDGET) return size;
+
+  // Ulangi sampai di bawah budget atau tidak ada lagi yang bisa dipangkas.
+  for (let round = 0; round < 8 && size > CONTEXT_CHAR_BUDGET; round++) {
+    const noteIdx = messages.findIndex(m =>
+      m.role === 'system' && typeof m.content === 'string' && m.content.startsWith(CTX_NOTE_PREFIX));
+    let priorMemory = '';
+    if (noteIdx >= 0) {
+      priorMemory = messages[noteIdx].content.slice(CTX_NOTE_PREFIX.length).replace(/^\n/, '');
+      messages.splice(noteIdx, 1);
+    }
+
+    let headEnd = 0;
+    while (headEnd < messages.length && messages[headEnd].role === 'system') headEnd++;
+    const rest = messages.slice(headEnd);
+    let tailStart = Math.max(1, rest.length - CONTEXT_KEEP_TAIL);
+    // Don't orphan a tool result from its assistant tool_call message.
+    if (rest[tailStart]?.role === 'user' && /^Tool result/.test(String(rest[tailStart].content))) tailStart--;
+    if (tailStart < 1 || tailStart >= rest.length) {
+      if (noteIdx >= 0) messages.splice(Math.min(noteIdx, messages.length), 0, { role: 'system', content: `${CTX_NOTE_PREFIX}\n${priorMemory}` });
+      break;
+    }
+    const dropped = rest.slice(0, tailStart);
+    const droppedSize = dropped.reduce((n, m) => n + msgChars(m), 0);
+    const droppedText = dropped
+      .map(m => `${m.role}: ${(typeof m.content === 'string' ? m.content : JSON.stringify(m.content ?? '')).slice(0, 500)}`)
+      .join('\n');
+    const memory = `${priorMemory}\n${droppedText}`.slice(-8000);
+    messages.splice(headEnd, 0, { role: 'system', content: `${CTX_NOTE_PREFIX}\n${memory}` });
+    messages.splice(headEnd + 1, tailStart);
+    size = total();
+    if (droppedSize > 4096 || !priorMemory) {
+      emit({ type: 'delta', text: `\n\n> 🗜️ Konteks dipangkas otomatis - giliran awal diringkas jadi memory note, ~${Math.round(size / 1024)}KB dikirim ke model.\n` });
+    }
+  }
+  return size;
 }
 
 const TOOL_PROTOCOL = `
@@ -65,9 +132,12 @@ your final answer MUST contain the actual file content verbatim inside a
 code block - do NOT just describe or summarize it. Keep the answer focused
 on the requested content.`;
 
-function toolPrompt(disabled = new Set()) {
+async function toolPrompt(disabled = new Set()) {
+  // Hide the Android-only `device` tool when the APK's local API is not
+  // reachable (browser/desktop/server), so the model doesn't waste a call.
+  const deviceOn = await deviceApiUp();
   const specs = listTools()
-    .filter(t => !disabled.has(t.name))
+    .filter(t => !disabled.has(t.name) && (t.name !== 'device' || deviceOn))
     .map(t => `- ${t.name}: ${t.description} args=${JSON.stringify(t.parameters.properties || {})}`).join('\n');
   return TOOL_PROTOCOL.replace('{{TOOLS}}', specs);
 }
@@ -160,7 +230,7 @@ export async function runAgent({ userId, conversationId, userText, images = [], 
     const messages = buildMessages(history, memories.map(m => `${m.kind}: ${m.content}`), settings.customPrompt);
     const disabledTools = new Set(settings.disabledTools || []);
     const projectCtx = await discoverProjectContext(userId);
-    const ctxBlock = '\n' + toolPrompt(disabledTools) + skillsPromptSection() + projectContextSection(projectCtx);
+    const ctxBlock = '\n' + (await toolPrompt(disabledTools)) + skillsPromptSection() + projectContextSection(projectCtx);
     if (messages[0]?.role === 'system') messages[0].content += ctxBlock;
     else messages.unshift({ role: 'system', content: ctxBlock.trim() });
     // Image attachments go as OpenAI-style content parts so vision-capable
@@ -196,16 +266,11 @@ export async function runAgent({ userId, conversationId, userText, images = [], 
       iterations++;
       await store.updateRunIterations(runId, iterations);
 
-      // Rough payload-size guard: tool results (paged file reads, listings)
-      // can push the request past the model's context window, in which case
-      // the provider silently truncates and the model "didn't read everything".
-      if (!payloadWarned) {
-        const payloadChars = messages.reduce((n, m) =>
-          n + (typeof m.content === 'string' ? m.content.length : JSON.stringify(m.content).length), 0);
-        if (payloadChars > 60 * 1024) {
-          payloadWarned = true;
-          emit({ type: 'delta', text: `\n\n> ⚠️ Konteks ~${Math.round(payloadChars / 1024)}KB - kemungkinan melebihi kapasitas model ini, jadi sebagian isi bisa terpotong di sisi provider.\n` });
-        }
+      // Pangkas konteks proaktif sebelum melebihi kapasitas model.
+      const payloadChars = enforceContextBudget(messages, emit);
+      if (!payloadWarned && payloadChars > CONTEXT_CHAR_BUDGET) {
+        payloadWarned = true;
+        emit({ type: 'delta', text: `\n\n> ⚠️ Konteks ~${Math.round(payloadChars / 1024)}KB masih besar - kemungkinan sebagian terpotong di sisi provider.\n` });
       }
 
       // Stream the reply live; the masker strips tool_call protocol blocks
@@ -234,6 +299,14 @@ export async function runAgent({ userId, conversationId, userText, images = [], 
       }
       const tail = mask.flush();
       if (tail) emit({ type: 'delta', text: tail });
+      emit({
+        type: 'context',
+        chars: payloadChars,
+        budget: CONTEXT_CHAR_BUDGET,
+        keepTail: CONTEXT_KEEP_TAIL,
+        iteration: iterations,
+        usage: usage || null,
+      });
       if (!content.trim()) {
         emptyRetries++;
         if (emptyRetries > MAX_EMPTY_RETRIES || signal?.aborted) throw new Error('Empty response from provider');

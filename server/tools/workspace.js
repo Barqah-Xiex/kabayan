@@ -239,7 +239,7 @@ function localBackend(root) {
         for (const e of ents.sort((x, y) => x.name.localeCompare(y.name))) {
           if (out.length >= MAX_LIST) break;
           if (e.name === 'node_modules' || e.name === '.git') continue;
-          if (e.name.startsWith('.') && e.name !== '.env.example') continue;
+          if (e.name.startsWith('.') && e.name !== '.env.example' && e.name !== '.env') continue;
           const a = path.join(d, e.name);
           const rp = pfx ? `${pfx}/${e.name}` : e.name;
           if (e.isDirectory()) {
@@ -385,7 +385,7 @@ function sshBackend(profile, root) {
       // degrade to an empty listing rather than a wrong one.
       const r = await R(
         `${t}find ${shellQuote(abs)} -mindepth 1 -maxdepth 6 ` +
-        `\\( -name node_modules -o -name .git -o -name '.*' ! -name '.env.example' \\) -prune ` +
+        `\\( -name node_modules -o -name .git -o -name '.*' ! -name '.env.example' ! -name '.env' \\) -prune ` +
         `-o -printf '%y\\t%s\\t%P\\n' 2>/dev/null | head -3000`,
         { timeoutMs: 45000 });
       if (r.code !== 0 && r.stdout.trim() === '') return [];

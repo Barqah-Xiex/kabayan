@@ -80,10 +80,10 @@ export function createCompat({ baseUrl, apiKey = '', defaultModel = 'gpt-4o-mini
           if (p.usage) usage = p.usage;
           const fr = p?.choices?.[0]?.finish_reason;
           if (fr) finishReason = fr;
-          const delta = p?.choices?.[0]?.delta?.content || '';
-          if (delta) { full += delta; yield { type: 'delta', text: delta }; }
           const reasoning = p?.choices?.[0]?.delta?.reasoning_content || '';
           if (reasoning) yield { type: 'reasoning', text: reasoning };
+          const delta = p?.choices?.[0]?.delta?.content || '';
+          if (delta) { full += delta; yield { type: 'delta', text: delta }; }
         }
       }
     } finally {

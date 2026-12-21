@@ -72,6 +72,8 @@ export const api = {
     req<{ settings: { customPrompt?: string; projectPath?: string | null; customProviders?: CustomProvider[] } }>('/api/settings', { method: 'PUT', body: JSON.stringify(patch) }),
   testProvider: (b: { baseUrl: string; apiKey?: string }) =>
     req<{ models: string[] }>('/api/providers/test', { method: 'POST', body: JSON.stringify(b) }),
+  getEnv: () => req<{ path: string; exists: boolean; text: string }>('/api/env'),
+  saveEnv: (text: string) => req<{ ok: boolean; restartRequired?: boolean }>('/api/env', { method: 'PUT', body: JSON.stringify({ text }) }),
   browseFs: (path?: string) => req<{ path: string; parent: string | null; dirs: string[]; home?: string; roots?: { path: string; label: string }[] }>(`/api/fs/browse${path ? `?path=${encodeURIComponent(path)}` : ''}`),
   mkdirFs: (b: { path: string; name: string }) => req<{ ok: boolean; path: string }>('/api/fs/mkdir', { method: 'POST', body: JSON.stringify(b) }),
   browseRemote: (path?: string) => req<{ path: string; parent: string | null; dirs: string[] }>(`/api/fs/browse-remote${path ? `?path=${encodeURIComponent(path)}` : ''}`),
@@ -108,6 +110,31 @@ export interface CommandEvent {
   output?: string; exitCode?: number; durationMs?: number; timedOut?: boolean;
 }
 
+export interface DownloadEvent {
+  type: 'download'; path: string; name: string; size: number; mime?: string;
+}
+
+// Authenticated file download - plain <a href> can't send the Bearer token,
+// so fetch the blob and hand the browser an object URL.
+export async function downloadFile(path: string, name?: string): Promise<void> {
+  const res = await fetch(`/api/files/download?path=${encodeURIComponent(path)}`, {
+    headers: getToken() ? { Authorization: `Bearer ${getToken()}` } : {},
+  });
+  if (!res.ok) {
+    const d = await res.json().catch(() => ({}));
+    throw new Error((d as any).error || `HTTP ${res.status}`);
+  }
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name || path.split('/').pop() || 'download';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+
 export interface ChatEvents {
   onMeta?: (conversationId: string) => void;
   onDelta?: (text: string) => void;
@@ -115,6 +142,8 @@ export interface ChatEvents {
   onTool?: (e: { name: string; args?: any; status: string; error?: string; result?: string }) => void;
   onFile?: (e: FileEditEvent) => void;
   onCommand?: (e: CommandEvent) => void;
+  onDownload?: (e: DownloadEvent) => void;
+  onContext?: (e: { chars?: number; budget?: number; keepTail?: number; iteration?: number; usage?: any }) => void;
   onDone?: (conversationId?: number) => void;
   onError?: (message: string) => void;
 }
@@ -181,6 +210,8 @@ export async function streamChat(message: string, conversationId: string | null,
           else if (event === 'tool') ev.onTool?.(data);
           else if (event === 'file') ev.onFile?.(data);
           else if (event === 'command') ev.onCommand?.(data);
+          else if (event === 'download') ev.onDownload?.(data);
+          else if (event === 'context') ev.onContext?.(data);
           else if (event === 'done') ev.onDone?.(data.conversationId);
           else if (event === 'error') ev.onError?.(data.error || 'Agent error');
         }
