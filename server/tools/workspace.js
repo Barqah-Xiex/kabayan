@@ -98,6 +98,10 @@ export function sshEnv(profile, base = process.env) {
   };
 }
 
+// ssh binary: system ssh normally; on Android the Termux openssh build is
+// shipped inside the APK as libkabayan-ssh.so and pointed to by KABAYAN_SSH.
+export const SSH_BIN = process.env.KABAYAN_SSH || 'ssh';
+
 // argv for the system ssh client: options, destination, optional remote cmd.
 export function sshArgv(profile, remoteCmd, { pty = false } = {}) {
   const args = [
@@ -123,7 +127,7 @@ function sshRun(profile, remoteCmd, { input, timeoutMs = 30000, maxBytes = 4 * 1
     const started = Date.now();
     let p;
     try {
-      p = spawn('ssh', sshArgv(profile, remoteCmd), { stdio: ['pipe', 'pipe', 'pipe'], env: sshEnv(profile) });
+      p = spawn(SSH_BIN, sshArgv(profile, remoteCmd), { stdio: ['pipe', 'pipe', 'pipe'], env: sshEnv(profile) });
     } catch (e) {
       return resolve({ code: 127, stdout: '', stderr: `ssh spawn failed: ${e.message}`, timedOut: false, durationMs: 0 });
     }

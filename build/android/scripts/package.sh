@@ -32,7 +32,7 @@ printf '{"type":"module","private":true}\n' > "$STAGE/kabayan/package.json"
 echo "==> Fetching Node.js + runtime deps (Termux $PKG_ARCH)"
 # nodejs links against Termux-packaged libs (openssl, icu, cares, sqlite, ...)
 # which are NOT in Android's system libs - bundle them all.
-PKGS="nodejs libc++ openssl c-ares libicu libsqlite zlib libffi libandroid-support util-linux"
+PKGS="nodejs libc++ openssl c-ares libicu libsqlite zlib libffi libandroid-support util-linux openssh openssh-sftp-server krb5 libandroid-glob libresolv-wrapper readline libdb ldns resolv-conf libedit ncurses termux-auth"
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 
@@ -61,7 +61,7 @@ chmod +x "$RUNTIME/bin/node"
 # device. Rewrite every DT_NEEDED that points at a versioned soname to the
 # unversioned .so we do ship.
 echo "==> Rewriting versioned DT_NEEDED entries"
-for f in "$RUNTIME/bin/node" "$RUNTIME/bin/script" $(find "$RUNTIME/lib" -type f \( -name '*.so' -o -name '*.so.*' \) | sort -u); do
+for f in $(find "$RUNTIME/bin" -maxdepth 1 -type f | sort) $(find "$RUNTIME/lib" -type f \( -name '*.so' -o -name '*.so.*' \) | sort -u); do
   [ -f "$f" ] || continue
   for need in $(readelf -d "$f" 2>/dev/null | grep NEEDED | grep -oE 'lib[^ ]*\.so(\.[0-9]+)*' | sort -u); do
     base="${need%%.so*}.so"
@@ -89,6 +89,11 @@ cp "$RUNTIME/bin/node" "$JNILIBS/libkabayan-node.so"
 if [ -f "$RUNTIME/bin/script" ]; then
   cp "$RUNTIME/bin/script" "$JNILIBS/libkabayan-script.so"
   echo "    script -> libkabayan-script.so"
+fi
+# ssh client for SSH remote workspaces (workspace.js finds it via KABAYAN_SSH)
+if [ -f "$RUNTIME/bin/ssh" ]; then
+  cp "$RUNTIME/bin/ssh" "$JNILIBS/libkabayan-ssh.so"
+  echo "    ssh -> libkabayan-ssh.so"
 fi
 
 # AGP only packages files ending in .so. Termux ships real libs under

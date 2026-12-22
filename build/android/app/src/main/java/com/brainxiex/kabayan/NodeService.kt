@@ -138,6 +138,8 @@ class NodeService : Service() {
             "PATH=$nativeLibDir:/system/bin",
             // PTY helper for the terminal (util-linux `script`, shipped as a .so)
             "KABAYAN_SCRIPT=$nativeLibDir/libkabayan-script.so",
+            // ssh client for SSH remote workspaces (Termux openssh, shipped as .so)
+            "KABAYAN_SSH=$nativeLibDir/libkabayan-ssh.so",
         )
         val pb = ProcessBuilder(nodeBin.absolutePath, "server/index.js")
             .directory(dir)
