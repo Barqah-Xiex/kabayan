@@ -65,6 +65,11 @@ object AppUpdater {
                         downloaded += n
                         onProgress?.invoke(downloaded, total)
                     }
+                    // A truncated APK fails package parsing later with a
+                    // confusing error - fail here instead so the user can retry.
+                    if (total > 0 && downloaded != total) {
+                        throw java.io.IOException("download terputus ($downloaded/$total byte)")
+                    }
                 }
             }
         } finally { c.disconnect() }
