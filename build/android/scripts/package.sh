@@ -32,7 +32,7 @@ printf '{"type":"module","private":true}\n' > "$STAGE/kabayan/package.json"
 echo "==> Fetching Node.js + runtime deps (Termux $PKG_ARCH)"
 # nodejs links against Termux-packaged libs (openssl, icu, cares, sqlite, ...)
 # which are NOT in Android's system libs - bundle them all.
-PKGS="nodejs libc++ openssl c-ares libicu libsqlite zlib libffi libandroid-support util-linux openssh openssh-sftp-server krb5 libandroid-glob libresolv-wrapper readline libdb ldns resolv-conf libedit ncurses termux-auth"
+PKGS="nodejs libc++ openssl c-ares libicu libsqlite zlib libffi libandroid-support util-linux openssh openssh-sftp-server sshpass krb5 libandroid-glob libresolv-wrapper readline libdb ldns resolv-conf libedit ncurses termux-auth"
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 
@@ -94,6 +94,12 @@ fi
 if [ -f "$RUNTIME/bin/ssh" ]; then
   cp "$RUNTIME/bin/ssh" "$JNILIBS/libkabayan-ssh.so"
   echo "    ssh -> libkabayan-ssh.so"
+fi
+# sshpass feeds ssh's password prompt without an exec'd askpass script -
+# Android refuses to exec scripts from app storage (workspace.js prefers it).
+if [ -f "$RUNTIME/bin/sshpass" ]; then
+  cp "$RUNTIME/bin/sshpass" "$JNILIBS/libkabayan-sshpass.so"
+  echo "    sshpass -> libkabayan-sshpass.so"
 fi
 
 # AGP only packages files ending in .so. Termux ships real libs under

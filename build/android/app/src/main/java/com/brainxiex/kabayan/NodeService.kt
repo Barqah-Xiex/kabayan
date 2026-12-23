@@ -140,6 +140,8 @@ class NodeService : Service() {
             "KABAYAN_SCRIPT=$nativeLibDir/libkabayan-script.so",
             // ssh client for SSH remote workspaces (Termux openssh, shipped as .so)
             "KABAYAN_SSH=$nativeLibDir/libkabayan-ssh.so",
+            // sshpass for password auth - askpass scripts can't exec on Android
+            "KABAYAN_SSHPASS=$nativeLibDir/libkabayan-sshpass.so",
         )
         val pb = ProcessBuilder(nodeBin.absolutePath, "server/index.js")
             .directory(dir)

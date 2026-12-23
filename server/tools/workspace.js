@@ -3,7 +3,7 @@ import { writeFileSync, mkdirSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { exec, spawn } from 'node:child_process';
+import { exec, spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { registerTool } from './registry.js';
 import { unifiedDiff } from '../diff.js';
@@ -101,6 +101,34 @@ export function sshEnv(profile, base = process.env) {
 // ssh binary: system ssh normally; on Android the Termux openssh build is
 // shipped inside the APK as libkabayan-ssh.so and pointed to by KABAYAN_SSH.
 export const SSH_BIN = process.env.KABAYAN_SSH || 'ssh';
+// sshpass feeds the password prompt itself - a real binary, so it works on
+// Android where app storage refuses to exec the askpass script.
+export const SSHPASS_BIN = process.env.KABAYAN_SSHPASS || 'sshpass';
+let sshpassOk = null;
+function haveSshpass() {
+  if (sshpassOk == null) {
+    try {
+      const r = spawnSync(SSHPASS_BIN, ['-V'], { stdio: 'ignore', timeout: 5000 });
+      sshpassOk = !r.error && r.status != null;
+    } catch { sshpassOk = false; }
+  }
+  return sshpassOk;
+}
+
+// Command spec for one ssh invocation. Password auth prefers sshpass; the
+// SSH_ASKPASS script stays as fallback for hosts without sshpass.
+export function sshSpawn(profile, remoteCmd, { pty = false, env } = {}) {
+  const base = env || process.env;
+  const args = sshArgv(profile, remoteCmd, { pty });
+  if (profile?.password && haveSshpass()) {
+    return {
+      file: SSHPASS_BIN,
+      args: ['-e', SSH_BIN, ...args],
+      env: { ...base, SSHPASS: profile.password },
+    };
+  }
+  return { file: SSH_BIN, args, env: sshEnv(profile, base) };
+}
 
 // ssh does not create the parent dir of UserKnownHostsFile - on Android
 // $HOME/.ssh doesn't exist yet, so host key storage fails outright.
@@ -151,7 +179,8 @@ function sshRun(profile, remoteCmd, { input, timeoutMs = 30000, maxBytes = 4 * 1
     let p;
     try {
       ensureSshDir();
-      p = spawn(SSH_BIN, sshArgv(profile, remoteCmd), { stdio: ['pipe', 'pipe', 'pipe'], env: sshEnv(profile) });
+      const c = sshSpawn(profile, remoteCmd);
+      p = spawn(c.file, c.args, { stdio: ['pipe', 'pipe', 'pipe'], env: c.env });
     } catch (e) {
       return resolve({ code: 127, stdout: '', stderr: `ssh spawn failed: ${e.message}`, timedOut: false, durationMs: 0 });
     }
