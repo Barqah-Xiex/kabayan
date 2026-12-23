@@ -134,6 +134,15 @@ export function sshArgv(profile, remoteCmd, { pty = false } = {}) {
   return args;
 }
 
+// ssh prints a multi-line post-quantum WARNING before the real error - strip
+// the noise and keep the tail, where the actual failure reason lives.
+export function cleanSshError(stderr) {
+  const s = String(stderr || '').split('\n')
+    .filter(l => !/post-quantum|store now, decrypt|may be vulnerable|server may need to be upgraded|openssh\.com/i.test(l))
+    .map(l => l.trim()).filter(Boolean).join('\n');
+  return s.length > 400 ? `…${s.slice(-400)}` : s;
+}
+
 // Run one remote command string through ssh. Resolves (never rejects) with
 // {code, stdout, stderr, timedOut, durationMs}; local kill sets timedOut.
 function sshRun(profile, remoteCmd, { input, timeoutMs = 30000, maxBytes = 4 * 1024 * 1024 } = {}) {
@@ -357,14 +366,14 @@ function sshBackend(profile, root) {
       if (r.code === 45) throw new Error(`File too large (>${MAX_FILE_BYTES / 1024}KB)`);
       if (r.code !== 0) {
         if (/no such file|not found|does not exist/i.test(r.stderr)) return null;
-        throw new Error(`ssh read failed: ${(r.stderr || `exit ${r.code}`).slice(0, 300)}`);
+        throw new Error(`ssh read failed: ${cleanSshError(r.stderr) || `exit ${r.code}`}`);
       }
       return r.stdout;
     },
     async writeFile(abs, content) {
       const d = path.posix.dirname(abs);
       const r = await R(`mkdir -p ${shellQuote(d)} && cat > ${shellQuote(abs)}`, { input: content, timeoutMs: 120000 });
-      if (r.code !== 0) throw new Error(`ssh write failed: ${(r.stderr || `exit ${r.code}`).slice(0, 300)}`);
+      if (r.code !== 0) throw new Error(`ssh write failed: ${cleanSshError(r.stderr) || `exit ${r.code}`}`);
     },
     async mkdir(abs) {
       await R(`mkdir -p ${shellQuote(abs)}`, { timeoutMs: 30000 });
@@ -489,7 +498,8 @@ export async function remoteBrowse(userId, dir) {
     { timeoutMs: 25000 });
   const m = r.stdout.match(/^KXPATH:(.*)$/m);
   if (r.code !== 0 || !m) {
-    throw new Error(`Cannot access ${target} over SSH${r.stderr.trim() ? `: ${r.stderr.trim().slice(0, 200)}` : ''}`);
+    const err = cleanSshError(r.stderr);
+    throw new Error(`Cannot access ${target} over SSH${err ? `: ${err}` : ''}`);
   }
   const resolved = m[1].trim() || target;
   const rest = r.stdout.slice(r.stdout.indexOf('\n', m.index) + 1);
