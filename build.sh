@@ -19,7 +19,7 @@ bump_android_version() {
   [ -n "$vc" ] || return 0
   vn=$(grep -oE 'versionName = "[^"]+"' "$kts" | grep -oE '"[^"]+"' | tr -d '"' || true)
   sed -i "s/versionCode = $vc/versionCode = $((vc + 1))/" "$kts"
-  printf '{"versionCode": %s, "versionName": "%s", "notes": ""}\n' "$((vc + 1))" "${vn:-0}" > build/android/version.json
+  printf '{"versionCode": %s, "versionName": "%s", "apk": "KABAYAN-%s.apk?v=%s", "notes": ""}\n' "$((vc + 1))" "${vn:-0}" "$((vc + 1))" "$((vc + 1))" > build/android/version.json
   export KABAYAN_ANDROID_VERSION_BUMPED=1
   echo "==> android versionCode $vc -> $((vc + 1))"
 }

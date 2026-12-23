@@ -10,8 +10,9 @@ import java.net.URL
 /**
  * Self-update from the Brainxiex server.
  * https://brainxiex.com/kabayan/app/android/release/version.json must
- * contain {"versionCode":N,"versionName":"x.y.z","notes":"..."} and
- * KABAYAN.apk must sit next to it.
+ * contain {"versionCode":N,"versionName":"x.y.z","apk":"KABAYAN-N.apk?v=N","notes":"..."}.
+ * The per-version "apk" filename keeps CDN caches from serving a stale binary;
+ * builds that predate it fall back to KABAYAN.apk next to version.json.
  */
 object AppUpdater {
 
@@ -40,8 +41,12 @@ object AppUpdater {
             val remoteCode = info.optLong("versionCode", 0)
             val localCode = installedVersionCode(context)
             if (remoteCode <= localCode) return null
+            // version.json may name a per-version APK (KABAYAN-<code>.apk) so
+            // CDN edge caches keyed on the URL can never serve a stale binary.
+            val apkName = info.optString("apk", "")
+            val apkUrl = if (apkName.isNotEmpty()) "$BASE/$apkName" else APK_URL
             UpdateInfo(remoteCode, info.optString("versionName", "?"), info.optString("notes", ""),
-                APK_URL, localCode)
+                apkUrl, localCode)
         } catch (_: Exception) { null }
     }
 

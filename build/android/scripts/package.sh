@@ -144,7 +144,7 @@ fi
 NEW_VC=$(grep -oE 'versionCode = [0-9]+' "$GRADLE_KTS" | grep -oE '[0-9]+')
 NEW_VN=$(grep -oE 'versionName = "[^"]+"' "$GRADLE_KTS" | grep -oE '"[^"]+"' | tr -d '"')
 cat > "$ANDROID/version.json" <<EOF
-{"versionCode": ${NEW_VC:-0}, "versionName": "${NEW_VN:-0}", "notes": ""}
+{"versionCode": ${NEW_VC:-0}, "versionName": "${NEW_VN:-0}", "apk": "KABAYAN-${NEW_VC:-0}.apk?v=${NEW_VC:-0}", "notes": ""}
 EOF
 echo "==> version.json: code ${NEW_VC:-?} (${NEW_VN:-?})"
 fi
