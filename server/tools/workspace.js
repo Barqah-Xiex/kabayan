@@ -108,6 +108,9 @@ export function sshArgv(profile, remoteCmd, { pty = false } = {}) {
     // BatchMode only for key auth - it disables password prompts entirely.
     ...(profile.password ? ['-o', 'NumberOfPasswordPrompts=1'] : ['-o', 'BatchMode=yes']),
     '-o', 'StrictHostKeyChecking=accept-new',
+    // Termux ssh resolves ~ to its compiled-in /data/data/com.termux/files/home
+    // which doesn't exist in the app - pin known_hosts to our writable HOME.
+    '-o', `UserKnownHostsFile=${path.posix.join((process.env.HOME || os.homedir()).replace(/\\/g, '/'), '.ssh', 'known_hosts')}`,
     '-o', 'ConnectTimeout=10',
     '-o', 'ServerAliveInterval=15',
     '-o', 'ServerAliveCountMax=2',
