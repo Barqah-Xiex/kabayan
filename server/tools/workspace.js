@@ -467,9 +467,23 @@ function sshBackend(profile, root) {
         `\\( -name node_modules -o -name .git -o -name '.*' ! -name '.env.example' ! -name '.env' \\) -prune ` +
         `-o -printf '%y\\t%s\\t%P\\n' 2>/dev/null | head -3000`,
         { timeoutMs: 45000 });
-      if (r.code !== 0 && r.stdout.trim() === '') return [];
+      let lines = r.stdout.split('\n');
+      if (r.code !== 0 && r.stdout.trim() === '') {
+        // find -printf is GNU-only; on BusyBox/BSD remotes it fails outright.
+        // Fall back to a POSIX -exec loop that emits the same type/size/path
+        // columns. Paths come back "./relative" so strip that prefix later.
+        const r2 = await R(
+          `cd ${shellQuote(abs)} && find . -mindepth 1 -maxdepth 6 ` +
+          `\\( -name node_modules -o -name .git -o -name '.*' ! -name '.env.example' ! -name '.env' \\) -prune ` +
+          `-o -exec sh -c 'for f; do if [ -d "$f" ]; then printf "d\\t0\\t%s\\n" "\${f#./}"; ` +
+          `else printf "f\\t%s\\t%s\\n" "$(wc -c <"$f" 2>/dev/null || echo 0)" "\${f#./}"; fi; done' _ {} + ` +
+          `2>/dev/null | head -3000`,
+          { timeoutMs: 60000 });
+        if (r2.code !== 0 && r2.stdout.trim() === '') return [];
+        lines = r2.stdout.split('\n');
+      }
       const out = [];
-      for (const line of r.stdout.split('\n')) {
+      for (const line of lines) {
         if (!line) continue;
         const p1 = line.indexOf('\t');
         const p2 = line.indexOf('\t', p1 + 1);
