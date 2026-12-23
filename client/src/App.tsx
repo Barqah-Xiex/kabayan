@@ -2907,6 +2907,8 @@ export default function App() {
                 el.style.height = `${Math.min(el.scrollHeight, 200)}px`
               }}
               onKeyDown={e => {
+                // Android soft-keyboard Enter = newline; send via the button.
+                if ((window as any).KabayanAndroid) return
                 if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send() }
               }}
               onPaste={e => {

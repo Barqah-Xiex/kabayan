@@ -19,8 +19,8 @@ android {
         applicationId = "com.brainxiex.kabayan"
         minSdk = 26
         targetSdk = 35
-        versionCode = 91
-        versionName = "1.0.12"
+        versionCode = 92
+        versionName = "1.0.13"
     }
 
     signingConfigs {

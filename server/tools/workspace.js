@@ -706,7 +706,7 @@ registerTool({
 
 registerTool({
   name: 'write_file',
-  description: 'Create a new file, or fully rewrite an existing one. If the file already exists you MUST read_file it first. For small changes prefer edit_file. Creates parent directories.',
+  description: 'Create a new file, or fully rewrite an existing one. If the file already exists you MUST read_file it first. For small changes prefer edit_file. For large files, write the first chunk then call again with append=true for the rest - never emit a huge single content. Creates parent directories.',
   permission: 'sensitive',
   timeoutMs: 20000,
   parameters: {
@@ -714,18 +714,20 @@ registerTool({
     properties: {
       path: { type: 'string', required: true, maxLength: 500 },
       content: { type: 'string', required: true, maxLength: 500_000 },
+      append: { type: 'boolean' },
     },
   },
-  handler: async ({ path: rel, content }, ctx) => {
+  handler: async ({ path: rel, content, append }, ctx) => {
     const { userId } = ctx;
     const { abs, root, backend } = await safePath(userId, rel);
     const oldText = await backend.readFile(abs);
-    if (oldText !== null && !wasRead(userId, abs)) {
+    if (!append && oldText !== null && !wasRead(userId, abs)) {
       throw new Error(`Refusing to overwrite existing file "${rel}" - it has not been read yet. Call read_file on it first, or use edit_file for a targeted change.`);
     }
-    await backend.writeFile(abs, content);
-    const info = emitFile(ctx, root, abs, oldText === null ? 'create' : 'write', oldText ?? '', content);
-    return { ...info, bytes: Buffer.byteLength(content) };
+    const finalContent = append ? (oldText ?? '') + content : content;
+    await backend.writeFile(abs, finalContent);
+    const info = emitFile(ctx, root, abs, oldText === null ? 'create' : 'write', oldText ?? '', finalContent);
+    return { ...info, bytes: Buffer.byteLength(finalContent), appended: !!append };
   },
 });
 

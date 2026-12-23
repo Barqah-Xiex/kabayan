@@ -366,19 +366,31 @@ export async function runAgent({ userId, conversationId, userText, images = [], 
         }
         // The provider cut the reply in the middle of a tool_call block -
         // opening fence is there but it never closes, so parseToolCall found
-        // nothing and the raw protocol text would be stored as the "answer".
-        if (truncatedCalls < 2 && !signal?.aborted
-            && /```tool_call/.test(content) && !/```tool_call\s*[\s\S]*?```/.test(content)) {
+        // nothing. Roll back: the broken reply is dropped from history and the
+        // model redoes the whole step fresh, instead of being shown its own
+        // truncated text to patch (which just makes it give up).
+        const unclosedCall = /```tool_call/.test(content) && !/```tool_call\s*[\s\S]*?```/.test(content);
+        if (unclosedCall && truncatedCalls < 3 && !signal?.aborted) {
           truncatedCalls++;
-          emit({ type: 'delta', text: '\n\n↻ _Tool call terpotong - mengulang…_\n\n' });
-          messages.push({ role: 'assistant', content });
+          emit({ type: 'delta', text: '\n\n↻ _Tool call terpotong - mengulang dari awal…_\n\n' });
+          messages.push({ role: 'assistant', content: '[reply cut off before completing]' });
           messages.push({
             role: 'user',
-            content: 'Your previous reply was cut off in the middle of a tool_call block. '
-              + 'Emit the COMPLETE fenced block again now - opening ```tool_call, the full JSON args, '
-              + 'and the closing ``` - with valid JSON, then wait for the tool result.',
+            content: 'Your previous reply was cut off in the middle of a tool_call block, so it was discarded entirely. '
+              + 'Redo that step now from scratch with a COMPLETE fenced block - opening ```tool_call, the full JSON args, '
+              + 'and the closing ``` - with valid JSON, then wait for the tool result. '
+              + 'Keep each tool_call SMALL: for a large file use write_file with append=true in several chunks '
+              + 'instead of one huge content arg.',
           });
           continue;
+        }
+        if (unclosedCall) {
+          // Retries exhausted - never save raw protocol text as the answer.
+          content = content.replace(/```tool_call[\s\S]*$/, '').trim();
+          if (!content) {
+            emit({ type: 'delta', text: '\n\n> ⚠️ _Tool call gagal diselesaikan - coba ulangi permintaan._\n' });
+            break;
+          }
         }
         // File was only partially read - don't accept a final answer until
         // the model pages through the rest with read_file offset/limit.
@@ -451,7 +463,30 @@ export async function runAgent({ userId, conversationId, userText, images = [], 
     }
 
     if (!finalText) {
-      finalText = '(Agent reached maximum iterations without a final answer.)';
+      // Step limit hit mid-work - don't dead-end on a placeholder. Ask for a
+      // wrap-up summary so the run ends with something useful instead.
+      emit({ type: 'delta', text: '\n\n↻ _Batas langkah tercapai - minta ringkasan…_\n\n' });
+      messages.push({
+        role: 'user',
+        content: 'You have reached the maximum number of steps for this run. Do NOT call any more tools - '
+          + 'give the user a final summary now: what was accomplished, what is still missing, '
+          + 'and what they should ask you to do next.',
+      });
+      let wrap = '';
+      const wrapMask = createToolCallMask();
+      try {
+        for await (const ev of provider.streamChat({
+          messages, model: modelName, signal,
+          apiKey: providerName === 'brainxiex' ? userApiKey || undefined : undefined,
+        })) {
+          if (ev.type === 'delta') {
+            wrap += ev.text;
+            const visible = wrapMask(ev.text);
+            if (visible) emit({ type: 'delta', text: visible });
+          }
+        }
+      } catch { /* fall through to placeholder */ }
+      finalText = wrap.trim() || '(Agent reached maximum iterations without a final answer.)';
       await store.appendMessage(userId, conversationId, { role: 'assistant', content: finalText });
     }
 

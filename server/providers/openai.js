@@ -51,14 +51,14 @@ export function createCompat({ baseUrl, apiKey = '', defaultModel = 'gpt-4o-mini
   }
 
   async function complete({ messages, model, signal }) {
-    const res = await postChat({ model: model || s.defaultModel, messages, stream: false }, { signal });
+    const res = await postChat({ model: model || s.defaultModel, messages, stream: false, max_tokens: 8192 }, { signal });
     const payload = await res.json();
     const content = payload?.choices?.[0]?.message?.content ?? '';
     return { content: String(content || ''), usage: payload.usage || null, raw: payload };
   }
 
   async function* streamChat({ messages, model, signal }) {
-    const res = await postChat({ model: model || s.defaultModel, messages, stream: true }, { signal });
+    const res = await postChat({ model: model || s.defaultModel, messages, stream: true, max_tokens: 8192 }, { signal });
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
     let buffer = '';

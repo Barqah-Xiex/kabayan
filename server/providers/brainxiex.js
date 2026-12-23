@@ -76,7 +76,7 @@ function extractContent(payload) {
 
 // Non-streaming completion. Returns { content, usage, raw }.
 export async function complete({ messages, model = config.brainxiex.model, signal, apiKey }) {
-  const res = await postChat({ model, messages, stream: false }, { signal, apiKey });
+  const res = await postChat({ model, messages, stream: false, max_tokens: 8192 }, { signal, apiKey });
   const payload = await res.json();
   if (payload?.error) throw Object.assign(new Error(`Provider error: ${JSON.stringify(payload.error).slice(0, 300)}`), { status: 502 });
   return {
@@ -92,7 +92,7 @@ export async function complete({ messages, model = config.brainxiex.model, signa
 // Streaming completion. Brainxiex emits the full answer in SSE `data:` events
 // then `data: [DONE]`. onDelta receives incremental text when available.
 export async function* streamChat({ messages, model = config.brainxiex.model, signal, apiKey }) {
-  const res = await postChat({ model, messages, stream: true }, { signal, apiKey });
+  const res = await postChat({ model, messages, stream: true, max_tokens: 8192 }, { signal, apiKey });
   if (!res.body) throw Object.assign(new Error('Provider returned no stream body'), { status: 502 });
 
   const reader = res.body.getReader();
