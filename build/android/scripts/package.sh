@@ -134,9 +134,11 @@ ls -lh "$ASSETS_DIR/kabayan.zip"
 if [ -z "${KABAYAN_ANDROID_VERSION_BUMPED:-}" ]; then
 GRADLE_KTS="$ANDROID/app/build.gradle.kts"
 VC=$(grep -oE 'versionCode = [0-9]+' "$GRADLE_KTS" | grep -oE '[0-9]+')
+VN_OLD=$(grep -oE 'versionName = "[^"]+"' "$GRADLE_KTS" | grep -oE '"[^"]+"' | tr -d '"')
 if [ -n "$VC" ]; then
-  sed -i "s/versionCode = $VC/versionCode = $((VC + 1))/" "$GRADLE_KTS"
-  echo "==> versionCode $VC -> $((VC + 1))"
+  VN_NEW=$(node -e 'const v=String(process.argv[1]||"0").split(".").map(Number);v[v.length-1]=(v[v.length-1]||0)+1;console.log(v.join("."))' "${VN_OLD:-0}" 2>/dev/null || echo "${VN_OLD:-0}")
+  sed -i "s/versionCode = $VC/versionCode = $((VC + 1))/;s/versionName = \"${VN_OLD:-0}\"/versionName = \"$VN_NEW\"/" "$GRADLE_KTS"
+  echo "==> versionCode $VC -> $((VC + 1)), versionName $VN_OLD -> $VN_NEW"
 fi
 
 # version.json - uploaded as a GitHub release asset so installed apps can

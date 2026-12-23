@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
-import { projectBackend, sshArgv, sshEnv, shellQuote, SSH_BIN } from './tools/workspace.js';
+import { projectBackend, sshArgv, sshEnv, shellQuote, SSH_BIN, ensureSshDir } from './tools/workspace.js';
 import { httpError } from './auth.js';
 
 // Interactive terminal sessions - real PTY via util-linux `script`.
@@ -98,6 +98,7 @@ export async function createSession(userId) {
     dir = `${who}:${backend.root}`;
     const remote = `cd ${shellQuote(backend.root)} && ` +
       'if command -v bash >/dev/null 2>&1; then exec bash -l; else exec sh -l; fi';
+    ensureSshDir();
     proc = spawn(SSH_BIN, sshArgv(backend.profile, remote, { pty: true }), {
       env: sshEnv(backend.profile, env), stdio: ['pipe', 'pipe', 'pipe'],
     });

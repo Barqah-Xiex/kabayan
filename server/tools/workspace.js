@@ -1,5 +1,5 @@
 import fs from 'node:fs/promises';
-import { writeFileSync } from 'node:fs';
+import { writeFileSync, mkdirSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -102,6 +102,17 @@ export function sshEnv(profile, base = process.env) {
 // shipped inside the APK as libkabayan-ssh.so and pointed to by KABAYAN_SSH.
 export const SSH_BIN = process.env.KABAYAN_SSH || 'ssh';
 
+// ssh does not create the parent dir of UserKnownHostsFile - on Android
+// $HOME/.ssh doesn't exist yet, so host key storage fails outright.
+let sshDirReady = false;
+export function ensureSshDir() {
+  if (sshDirReady) return;
+  try {
+    mkdirSync(path.join(process.env.HOME || os.homedir(), '.ssh'), { recursive: true, mode: 0o700 });
+    sshDirReady = true;
+  } catch {}
+}
+
 // argv for the system ssh client: options, destination, optional remote cmd.
 export function sshArgv(profile, remoteCmd, { pty = false } = {}) {
   const args = [
@@ -130,6 +141,7 @@ function sshRun(profile, remoteCmd, { input, timeoutMs = 30000, maxBytes = 4 * 1
     const started = Date.now();
     let p;
     try {
+      ensureSshDir();
       p = spawn(SSH_BIN, sshArgv(profile, remoteCmd), { stdio: ['pipe', 'pipe', 'pipe'], env: sshEnv(profile) });
     } catch (e) {
       return resolve({ code: 127, stdout: '', stderr: `ssh spawn failed: ${e.message}`, timedOut: false, durationMs: 0 });

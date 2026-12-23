@@ -18,8 +18,10 @@ bump_android_version() {
   vc=$(grep -oE 'versionCode = [0-9]+' "$kts" | grep -oE '[0-9]+' || true)
   [ -n "$vc" ] || return 0
   vn=$(grep -oE 'versionName = "[^"]+"' "$kts" | grep -oE '"[^"]+"' | tr -d '"' || true)
-  sed -i "s/versionCode = $vc/versionCode = $((vc + 1))/" "$kts"
-  printf '{"versionCode": %s, "versionName": "%s", "apk": "KABAYAN-%s.apk?v=%s", "notes": ""}\n' "$((vc + 1))" "${vn:-0}" "$((vc + 1))" "$((vc + 1))" > build/android/version.json
+  # bump the last numeric segment of versionName too (1.0.5 -> 1.0.6)
+  nvn=$(node -e 'const v=String(process.argv[1]||"0").split(".").map(Number);v[v.length-1]=(v[v.length-1]||0)+1;console.log(v.join("."))' "${vn:-0}" 2>/dev/null || echo "${vn:-0}")
+  sed -i "s/versionCode = $vc/versionCode = $((vc + 1))/;s/versionName = \"${vn:-0}\"/versionName = \"$nvn\"/" "$kts"
+  printf '{"versionCode": %s, "versionName": "%s", "apk": "KABAYAN-%s.apk?v=%s", "notes": ""}\n' "$((vc + 1))" "$nvn" "$((vc + 1))" "$((vc + 1))" > build/android/version.json
   export KABAYAN_ANDROID_VERSION_BUMPED=1
   echo "==> android versionCode $vc -> $((vc + 1))"
 }
