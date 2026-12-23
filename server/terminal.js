@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
-import { projectBackend, sshSpawn, ensureSshDir } from './tools/workspace.js';
+import { projectBackend, sshSpawn, ensureSshDir, SSH_NOISE_RE } from './tools/workspace.js';
 import { httpError } from './auth.js';
 
 // Interactive terminal sessions - real PTY via util-linux `script`.
@@ -135,7 +135,26 @@ export async function createSession(userId) {
 
   const onData = (d) => emit(s, 'output', d);
   proc.stdout.on('data', onData);
-  proc.stderr.on('data', onData);
+  if (pty) {
+    // ssh -tt prints the post-quantum WARNING on stderr once per connect -
+    // line-buffer stderr and drop those noise lines before they reach the UI.
+    let errBuf = '';
+    proc.stderr.on('data', (d) => {
+      errBuf += String(d);
+      let idx;
+      while ((idx = errBuf.indexOf('\n')) >= 0) {
+        const line = errBuf.slice(0, idx + 1);
+        errBuf = errBuf.slice(idx + 1);
+        if (!SSH_NOISE_RE.test(line)) emit(s, 'output', Buffer.from(line));
+      }
+    });
+    proc.on('exit', () => {
+      if (errBuf && !SSH_NOISE_RE.test(errBuf)) emit(s, 'output', Buffer.from(errBuf));
+      errBuf = '';
+    });
+  } else {
+    proc.stderr.on('data', onData);
+  }
   proc.on('exit', (code) => {
     emit(s, 'exit', String(code ?? 0));
     for (const [res] of s.listeners) { try { res.end(); } catch {} }

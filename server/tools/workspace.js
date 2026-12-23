@@ -162,11 +162,16 @@ export function sshArgv(profile, remoteCmd, { pty = false } = {}) {
   return args;
 }
 
-// ssh prints a multi-line post-quantum WARNING before the real error - strip
-// the noise and keep the tail, where the actual failure reason lives.
+// OpenSSH 10 prints a post-quantum WARNING on every connection to servers
+// without PQ KEX - pure noise, safe to drop everywhere.
+export const SSH_NOISE_RE = /post-quantum|store now, decrypt|may be vulnerable|server may need to be upgraded|openssh\.com/i;
+function stripSshNoise(stderr) {
+  return String(stderr || '').split('\n').filter(l => !SSH_NOISE_RE.test(l)).join('\n');
+}
+
+// Keep the tail of ssh stderr, where the actual failure reason lives.
 export function cleanSshError(stderr) {
-  const s = String(stderr || '').split('\n')
-    .filter(l => !/post-quantum|store now, decrypt|may be vulnerable|server may need to be upgraded|openssh\.com/i.test(l))
+  const s = stripSshNoise(stderr).split('\n')
     .map(l => l.trim()).filter(Boolean).join('\n');
   return s.length > 400 ? `…${s.slice(-400)}` : s;
 }
@@ -196,7 +201,7 @@ function sshRun(profile, remoteCmd, { input, timeoutMs = 30000, maxBytes = 4 * 1
         code,
         timedOut: !!timedOut,
         stdout: Buffer.concat(outChunks).toString('utf8'),
-        stderr: Buffer.concat(errChunks).toString('utf8'),
+        stderr: stripSshNoise(Buffer.concat(errChunks).toString('utf8')),
         durationMs: Date.now() - started,
       });
     };
@@ -401,7 +406,24 @@ function sshBackend(profile, root) {
     },
     async writeFile(abs, content) {
       const d = path.posix.dirname(abs);
-      const r = await R(`mkdir -p ${shellQuote(d)} && cat > ${shellQuote(abs)}`, { input: content, timeoutMs: 120000 });
+      // sshpass replaces ssh's stdin with its own pty for password detection,
+      // so content can't be piped - send it base64-encoded inside the command
+      // args instead, chunked under the kernel's per-argument size limit.
+      const b64 = Buffer.from(content, 'utf8').toString('base64');
+      const CHUNK = 90 * 1024;
+      let r;
+      if (!b64) {
+        r = await R(`mkdir -p ${shellQuote(d)} && : > ${shellQuote(abs)}`, { timeoutMs: 30000 });
+      } else {
+        for (let i = 0; i < b64.length; i += CHUNK) {
+          const part = shellQuote(b64.slice(i, i + CHUNK));
+          const op = i === 0
+            ? `mkdir -p ${shellQuote(d)} && : > ${shellQuote(abs)} && printf %s ${part} | base64 -d >> ${shellQuote(abs)}`
+            : `printf %s ${part} | base64 -d >> ${shellQuote(abs)}`;
+          r = await R(op, { timeoutMs: 120000 });
+          if (r.code !== 0) break;
+        }
+      }
       if (r.code !== 0) throw new Error(`ssh write failed: ${cleanSshError(r.stderr) || `exit ${r.code}`}`);
     },
     async mkdir(abs) {
