@@ -297,6 +297,7 @@ function Sidebar(props: {
   user: User | null
   onSelect: (id: string) => void
   onNew: () => void
+  ssh?: SshConfig | null
   onDelete: (id: string) => void
   onDeleteMemory: (id: string) => void
   onAddMemory: (content: string) => void
@@ -388,10 +389,22 @@ function Sidebar(props: {
           <button className="kx-btn kx-btn-ghost kx-btn-icon kx-btn-sm" onClick={props.onClose} aria-label="Close sidebar">✕</button>
         </div>
 
-        <div className="p-3">
+        <div className="p-3 flex flex-col gap-1.5">
           <button className="kx-btn kx-btn-primary w-full" onClick={props.onNew}>
             <MenuIcon><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></MenuIcon>
             New conversation
+          </button>
+          <button
+            className={`kx-btn w-full ${props.ssh ? 'kx-btn-dark' : 'kx-btn-ghost'}`}
+            onClick={props.onOpenSsh}
+            title={props.ssh ? `SSH terhubung: ${props.ssh.user ? props.ssh.user + '@' : ''}${props.ssh.host}` : 'Connect ke server remote via SSH'}>
+            <MenuIcon><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/><path d="M6 6h.01"/><path d="M6 17h.01"/></MenuIcon>
+            <span className="truncate">{props.ssh ? `SSH · ${props.ssh.host}` : 'SSH Remote'}</span>
+          </button>
+          <button className="kx-btn kx-btn-ghost w-full" onClick={props.onOpenTasks}
+            title="Scheduled tasks & automations - monitor server, periodic checks, reminders">
+            <MenuIcon><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></MenuIcon>
+            <span className="truncate">Automations</span>
           </button>
         </div>
 
@@ -2829,6 +2842,12 @@ export default function App() {
     api.getSettings().then(r => setProjectInfo({ path: r.settings.projectPath || null, cwd: r.cwd || '', ssh: r.settings.ssh || null })).catch(() => {})
   }, [projectOpen])
 
+  // Same refresh when the SSH modal closes (connection state may have changed)
+  useEffect(() => {
+    if (sshOpen) return
+    api.getSettings().then(r => setProjectInfo({ path: r.settings.projectPath || null, cwd: r.cwd || '', ssh: r.settings.ssh || null })).catch(() => {})
+  }, [sshOpen])
+
   // -think variants are hidden from the picker; the toggle appends the suffix.
   const baseModels = models.filter(m => !m.id.endsWith('-think'))
   const convModel = conversations.find(c => c.id === activeId)?.model || ''
@@ -3086,7 +3105,7 @@ export default function App() {
       <Sidebar
         conversations={conversations} activeId={activeId} memories={memories}
         user={user} open={sidebarOpen}
-        onSelect={loadConversation} onNew={newChat}
+        onSelect={loadConversation} onNew={newChat} ssh={projectInfo.ssh}
         onDelete={deleteConversation}
         onDeleteMemory={async id => { await api.deleteMemory(id); refreshMemories() }}
         onAddMemory={async c => { await api.addMemory(c); refreshMemories() }}
