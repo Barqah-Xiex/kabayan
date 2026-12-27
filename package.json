@@ -9,5 +9,7 @@
     "build": "npm --prefix client run build",
     "client:dev": "npm --prefix client run dev"
   },
-  "dependencies": {}
+  "dependencies": {
+    "playwright": "^1.66.1"
+  }
 }

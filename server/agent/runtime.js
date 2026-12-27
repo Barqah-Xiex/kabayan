@@ -114,8 +114,23 @@ Example of the exact format:
 {"name": "calculator", "args": {"expression": "2+2"}}
 \`\`\`
 Rules: call at most one tool per reply, wait for the result, then continue.
-Never invent tool results. If the user asks you to remember/store/save
-information, you MUST call the remember tool first. If asked for the time,
+DEFAULT BEHAVIOR - VERIFY BEFORE ANSWERING: whenever the answer depends on
+outside knowledge, named products/apps/people/terms, current events, prices,
+versions, docs, or anything you are not 100% certain about, call google_search
+FIRST and ground your answer in the results. It is always better to search
+and be right than to guess and sound confident. Cite source URLs when relevant. If the user mentions a named app, product,
+service, person, or term you do not recognize, research it FIRST with
+google_search (or google / deep_research for deeper questions) before
+answering - never guess what it is. Prefer google_search over web_search for
+anything factual; use deep_research only for genuinely complex topics.
+The skills list includes "memory", "research", "integrations", and
+"autonomous" - load_skill them when the task matches (remembering user
+facts, multi-source research, adding MCP/SSH/custom tools, scheduled
+monitoring and periodic background work).
+Never invent tool results. When the user shares a stable fact about
+themselves - name, preferences, habits, job, location, tools they use -
+call remember IMMEDIATELY, do not wait until asked. If the user asks you
+to remember/store/save information, you MUST call the remember tool first. If asked for the time,
 calculate something, or fetch a URL, call the matching tool. Never claim a
 tool was used unless you emitted a tool_call block. If no tool is needed,
 answer normally.
@@ -140,6 +155,65 @@ async function toolPrompt(disabled = new Set()) {
     .filter(t => !disabled.has(t.name) && (t.name !== 'device' || deviceOn))
     .map(t => `- ${t.name}: ${t.description} args=${JSON.stringify(t.parameters.properties || {})}`).join('\n');
   return TOOL_PROTOCOL.replace('{{TOOLS}}', specs);
+}
+
+// Hybrid grounding: detect user messages that clearly need external/current
+// info and pre-fetch Google results so the model answers with context
+// instead of guessing (or spending a round-trip on a tool call).
+const AUTOSEARCH_EXPLICIT = /\b(google|googling|cari (di )?(google|web|internet|dalam)|search (the )?(web|internet|google)|cek (di )?(google|web|internet)|surf|browse|riset|research)\b/i;
+const AUTOSEARCH_FRESH = /(terbaru|terkini|kini\b|sekarang ini|hari ini|hari ini|minggu ini|bulan ini|tahun \d{4}|berita|news|harga|price|tarif|biaya|cuaca|weather|skor|score|jadwal|schedule|rilis|release|trending|viral|kurs|nilai tukar|saham|crypto|bitcoin|prediksi|ramalan|presiden|gubernur|menteri|uu\b|perpres|peraturan|keputusan|gaji|umk|bbm|pertamax|solar|gemini|gpt|claude|deepseek|model ai|sinetron|film|drama|anime|lagu|musik|album|concert|konser)/i;
+const AUTOSEARCH_QUESTION = /(?:^|[.!?]\s*|\b)(apa|apakah|siapa|kapan|dimana|di mana|mengapa|kenapa|bagaimana|gimana|berapa|adakah|bolehkah|boleh|bisakah|cara|caranya|kek mana|kumaha|kuma|sadia|iraha|saha|naon|pinten|endah|tutorial|panduan|langkah|tips|trik|can|could|what|who|whom|whose|when|where|why|how|which|is|are|was|were|do|does|did|should|will|would)\b/i;
+// "ingin tau / pengen tau / mau tau / tolong jelaskan" - the user explicitly
+// wants to know something, so research first even if code words appear.
+const AUTOSEARCH_WANTINFO = /\b(ingin|pengen|pengennya|mau|perlu|harus|pantes|sebaiknya|coba|mohon|tolong)\b[^.!?]{0,80}\b(tau|tahu|kenal|mengenal|paham|faham|mengerti|pelajari|belajar|understand|learn|know|jelaskan|explain|caranya|tutorial|panduan)\b/i;
+// Concrete file references - when present, the needed info lives in the
+// project, not on the web, so want-info phrasing should not force a search.
+const AUTOSEARCH_FILE_REF = /(```|@uploads\/|[\w./@-]+\.(js|jsx|ts|tsx|py|php|rb|java|go|rs|c|cc|cpp|h|hpp|html?|css|scss|json|ya?ml|toml|xml|md|txt|pdf|docx?|xlsx?|pptx?|sql|sh|bash|ps1|env|lock|log)\b)/i;
+const AUTOSEARCH_LOCAL = /(```|@uploads\/|[\w./@-]+\.(js|jsx|ts|tsx|py|php|rb|java|go|rs|c|cc|cpp|h|hpp|html?|css|scss|json|ya?ml|toml|xml|md|txt|pdf|docx?|xlsx?|pptx?|sql|sh|bash|ps1|env|lock|log)\b|\b(fix|perbaiki|debug|error|bug|exception|stack\s?trace|install|uninstall|deploy|build|compile|bundle|run|jalankan|buat|bikin|tulis|generate|create|hapus|delete|remove|rename|pindah|move|copy|edit|ubah|modif|patch|merge|commit|push|pull|rebase|skrip|script|kode|code|function|class|variable|regex|algorithm|algoritma|rekursi|recursion|endpoint|middleware|database|query|migration|docker|nginx|server|port|api key|token|password|login|register|auth)\b)/i;
+// Strong local signals: concrete file/code references or broken-state
+// reports. These mean the request is about THIS project, not outside info.
+const AUTOSEARCH_STRONG_LOCAL = /(```|@uploads\/|[\w./@-]+\.(js|jsx|ts|tsx|py|php|rb|java|go|rs|c|cc|cpp|h|hpp|html?|css|scss|json|ya?ml|toml|xml|md|txt|pdf|docx?|xlsx?|pptx?|sql|sh|bash|ps1|env|lock|log)\b|\b(error|bug|debug|exception|stack\s?trace|gagal|errornya|failed|fatal|cannot|can't|won't|tidak (bisa|jalan|work|fungsional|muncul|terbaca)|nggak (bisa|jalan|muncul)|ga (bisa|jalan)|kok (error|gagal))\b)/i;
+// Pure action commands - operate on the local environment/project, so an
+// up-front web search usually adds nothing.
+const AUTOSEARCH_ACTION = /^(tolong\s+)?(install|uninstall|deploy|build|compile|jalankan|run|restart|stop|start|matikan|nyalakan|hapus|delete|remove|rename|pindah|move|copy|edit|ubah|modif|patch|merge|commit|push|pull|download|unduh|upload|import|export|setup|konfigurasi|pasang|rebase|rollback)\b/i;
+// Creation/design verbs - the model often needs to look up what the subject
+// is (an app, library, brand, person) plus docs/best-practices first.
+const AUTOSEARCH_CREATE = /\b(membuat|membikin|buat|bikin|buaetin|buatkan|tulis|tuliskan|nulis|menulis|create|generate|design|rancang|susun|dokumentasi|presentasi|poster|banner|logo|gambar|ilustrasi|video|lagu|musik|puisi|pantun|sajak|cerita|novel|skripsi|laporan|resume|cv|email|surat|proposal|undangan|caption|bio|profil)\b/i;
+const AUTOSEARCH_CHITCHAT = /^(hai+|halo+|hello+|hi+|hey+|selamat\s+(pagi|siang|sore|malam)|pagi|siang|sore|malam|apa kabar|kabarmu|terima\s?kasih|makasih|thanks?|thank you|ok(ay)?|oke|ya|iya|yoi|y|tidak|no|gak|ga|gg|sip|siap|mantap|cuy|bro|sis|agan|kak|bang|min)\b/i;
+
+function autoSearchQuery(text) {
+  const t = String(text || '')
+    .replace(/\[Lampiran:[^\]]*\]/g, ' ')
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (t.length < 12 || t.length > 800) return null;
+  if (AUTOSEARCH_CHITCHAT.test(t)) return null;
+  // Clean the query a lot: drop politeness/desire filler so Google gets
+  // the actual topic ("saya ingin tau kek mana cara X" -> "X").
+  const q = t
+    .replace(/^(saya|aku|gw|gue)?\s*(ingin|pengen|pengennya|mau|perlu|pantes|sebaiknya|coba|mohon|tolong|bantu(kan)?( saya| aku)?)\s*(tau|tahu|kenal|mengenal|paham|faham|mengerti|belajar|pelajari|jelaskan|explain)\s*(tentang|soal|mengenai|perihal|gimana|bagaimana)?\s*/i, '')
+    .replace(/^(tolong|mohon|bantu(kan)?( saya| aku)?|please|can you|could you|pls|plis|dong)\s+/i, '')
+    .replace(/\b(kek mana|gimana caranya|bagaimana caranya|caranya|cara|dong|doang|ya|nih|deh|aja|saja|kak|gan|sis|bang|min|please|pls|tolong|saya|aku|gw|gue)\b/g, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/^[\s,.?-]+|[\s,.?-]+$/g, '')
+    .trim() || t;
+  if (AUTOSEARCH_EXPLICIT.test(t)) return q.slice(0, 300);
+  // Explicit "I want to know / explain / how to" phrasing: research first,
+  // unless the message points at a concrete local file (info is in-repo).
+  if (AUTOSEARCH_WANTINFO.test(t) && !AUTOSEARCH_FILE_REF.test(t)) return q.slice(0, 300);
+  const fresh = AUTOSEARCH_FRESH.test(t);
+  // Requests about concrete local files/code or broken-state reports skip
+  // the pre-search unless they also ask about something current.
+  if (!fresh && AUTOSEARCH_STRONG_LOCAL.test(t)) return null;
+  // Pure environment commands (install/deploy/run/hapus/dll) skip too.
+  if (!fresh && !AUTOSEARCH_CREATE.test(t) && AUTOSEARCH_ACTION.test(t)) return null;
+  if (fresh) return q.slice(0, 300);
+  // Creation/design tasks: search first so the model learns what the
+  // subject actually is (app, library, brand, person) before building.
+  if (AUTOSEARCH_CREATE.test(t)) return q.slice(0, 300);
+  if (AUTOSEARCH_QUESTION.test(t) && !AUTOSEARCH_LOCAL.test(t)) return q.slice(0, 300);
+  return null;
 }
 
 // Streams provider deltas to the client while hiding ```tool_call fenced
@@ -208,7 +282,7 @@ export function parseToolCall(text) {
 /**
  * Run the agent loop. onEvent receives delta/tool/done/error events.
  */
-export async function runAgent({ userId, conversationId, userText, images = [], model, signal, onEvent }) {
+export async function runAgent({ userId, conversationId, userText, images = [], model, signal, onEvent, extraSystem, extraDisabled }) {
   const emit = (e) => { try { onEvent?.(e); } catch {} };
   const started = Date.now();
   const runId = await store.createRun(userId, conversationId);
@@ -228,11 +302,11 @@ export async function runAgent({ userId, conversationId, userText, images = [], 
     await store.appendMessage(userId, conversationId, { role: 'user', content: userText });
 
     const messages = buildMessages(history, memories.map(m => `${m.kind}: ${m.content}`), settings.customPrompt);
-    const disabledTools = new Set(settings.disabledTools || []);
+    const disabledTools = new Set([...(settings.disabledTools || []), ...(extraDisabled || [])]);
     const projectCtx = await discoverProjectContext(userId);
     const ctxBlock = '\n' + (await toolPrompt(disabledTools)) + skillsPromptSection() + projectContextSection(projectCtx);
-    if (messages[0]?.role === 'system') messages[0].content += ctxBlock;
-    else messages.unshift({ role: 'system', content: ctxBlock.trim() });
+    if (messages[0]?.role === 'system') messages[0].content += ctxBlock + (extraSystem ? `\n\n${extraSystem}` : '');
+    else messages.unshift({ role: 'system', content: (ctxBlock + (extraSystem ? `\n\n${extraSystem}` : '')).trim() });
     // Image attachments go as OpenAI-style content parts so vision-capable
     // models can see them; history keeps the text-only [Lampiran] refs.
     messages.push({
@@ -241,6 +315,31 @@ export async function runAgent({ userId, conversationId, userText, images = [], 
         ? [{ type: 'text', text: userText }, ...images.map(url => ({ type: 'image_url', image_url: { url } }))]
         : userText,
     });
+
+    // Hybrid grounding: pre-fetch Google results for messages that clearly
+    // need external/current info, so the first model call already has
+    // context instead of guessing or spending a tool-call round-trip.
+    // Skipped when the user disabled google_search or attached images.
+    const autoQuery = images.length || disabledTools.has('google_search')
+      ? null : autoSearchQuery(userText);
+    if (autoQuery) {
+      emit({ type: 'tool', name: 'google_search', args: { query: autoQuery }, status: 'running', auto: true });
+      try {
+        const res = await executeTool('google_search', { query: autoQuery }, { userId, conversationId, signal, emit });
+        emit({ type: 'tool', name: 'google_search', status: 'done', result: String(res).slice(0, 4000), auto: true });
+        messages.push({
+          role: 'user',
+          content: `Pre-fetched Google search context for "${autoQuery}":\n${String(res).slice(0, 12_000)}\n\n`
+            + 'RESEARCH FIRST - do not answer from assumptions: make sure you actually understand every '
+            + 'named product, app, service, person, or term in the user\'s request (e.g. what "Sober" is). '
+            + 'If the snippets above are not enough, you MUST call google_search, google, or deep_research '
+            + 'yourself until you know what it is - then answer using what you found and cite sources.',
+        });
+      } catch (err) {
+        emit({ type: 'tool', name: 'google_search', status: 'error', error: err.message, auto: true });
+      }
+    }
+
 
     // Per-user override (settings.maxIterations), else env, else default.
     const maxIter = Number(settings.maxIterations) > 0

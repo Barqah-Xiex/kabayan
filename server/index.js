@@ -17,6 +17,9 @@ import './tools/builtin.js'; // register built-in tools
 import './tools/app.js'; // register app-control tools (settings, skills)
 import './tools/workspace.js'; // register workspace file tools
 import './tools/docs.js'; // register document-generation tools (docx/xlsx/pdf)
+import './tools/agents.js'; // register multi-agent delegation tools
+import './tools/browser.js'; // register headless browser tools (lazy playwright)
+import './tools/tasks.js'; // register scheduled-task control tool
 import { projectDir, uploadDir, normalizeSsh, remoteBrowse } from './tools/workspace.js';
 import { exportDir as docsExportDir } from './tools/docs.js';
 import { loadSkills, registerSkillTools } from './skills/index.js';
@@ -24,6 +27,7 @@ import { discoverProjectContext, getProjectSkill } from './skills/project.js';
 import { initMcp, listMcpServers, addMcpServer, removeMcpServer, reconnectMcpServer } from './mcp/index.js';
 import { initCustomTools, listCustomTools, addCustomTool, removeCustomTool, testCustomTool } from './tools/custom.js';
 import { createSession, attach, sendInput, killSession, killUserSessions } from './terminal.js';
+import { initTasks, apiListTasks, apiCreateTask, apiUpdateTask, apiDeleteTask, apiRunTaskNow, describeSchedule } from './tasks/index.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const CLIENT_DIST = path.join(ROOT, 'client', 'dist');
@@ -769,6 +773,57 @@ route('DELETE', '/api/terminal/:id', async (req, res, body, params, auth) => {
   sendJson(res, 200, killSession(auth.user.id, params.id));
 });
 
+// Agent profiles (multi-agent orchestration)
+route('GET', '/api/agents', async (req, res, body, params, auth) => {
+  sendJson(res, 200, { agents: await store.listAgents(auth.user.id) });
+});
+route('POST', '/api/agents', async (req, res, body, params, auth) => {
+  try {
+    const agent = await store.saveAgentProfile(auth.user.id, body.agent || body);
+    sendJson(res, 201, { agent });
+  } catch (e) { throw httpError(400, e.message); }
+});
+route('PUT', '/api/agents/:id', async (req, res, body, params, auth) => {
+  try {
+    const agent = await store.saveAgentProfile(auth.user.id, { ...(body.agent || body), id: params.id });
+    sendJson(res, 200, { agent });
+  } catch (e) { throw httpError(400, e.message); }
+});
+route('DELETE', '/api/agents/:id', async (req, res, body, params, auth) => {
+  await store.deleteAgentProfile(auth.user.id, params.id);
+  sendJson(res, 200, { ok: true });
+});
+
+// Scheduled background tasks (agent runs on cron/interval/once schedules)
+route('GET', '/api/tasks', async (req, res, body, params, auth) => {
+  const tasks = await apiListTasks(auth.user.id);
+  sendJson(res, 200, { tasks: tasks.map(t => ({ ...t, schedule_desc: describeSchedule(t.schedule) })) });
+});
+route('POST', '/api/tasks', async (req, res, body, params, auth) => {
+  try {
+    const task = await apiCreateTask(auth.user.id, body);
+    sendJson(res, 201, { task: { ...task, schedule_desc: describeSchedule(task.schedule) } });
+  } catch (e) { throw httpError(400, e.message); }
+});
+route('PATCH', '/api/tasks/:id', async (req, res, body, params, auth) => {
+  try {
+    const task = await apiUpdateTask(auth.user.id, params.id, body);
+    if (!task) throw httpError(404, 'Task not found');
+    sendJson(res, 200, { task: { ...task, schedule_desc: describeSchedule(task.schedule) } });
+  } catch (e) { if (e.status) throw e; throw httpError(400, e.message); }
+});
+route('DELETE', '/api/tasks/:id', async (req, res, body, params, auth) => {
+  const ok = await apiDeleteTask(auth.user.id, params.id);
+  if (!ok) throw httpError(404, 'Task not found');
+  sendJson(res, 200, { ok: true });
+});
+route('POST', '/api/tasks/:id/run', async (req, res, body, params, auth) => {
+  if (!rateLimit(`taskrun:${auth.user.id}`, 10, 60000)) throw httpError(429, 'Too many manual runs');
+  const r = await apiRunTaskNow(auth.user.id, params.id);
+  if (!r) throw httpError(404, 'Task not found');
+  sendJson(res, 200, r);
+});
+
 // --- static client ---
 const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.woff2': 'font/woff2' };
 function serveStatic(req, res, pathname) {
@@ -821,6 +876,7 @@ await loadSkills();
 registerSkillTools();
 await initCustomTools();
 initMcp().catch(e => console.error('[mcp] init failed:', e.message));
+initTasks();
 server.listen(config.port, () => {
   console.log(`KABAYAN server listening on http://localhost:${config.port}`);
   console.log(`Storage: ${store.STORAGE_ROOT}`);

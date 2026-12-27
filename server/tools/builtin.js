@@ -134,7 +134,7 @@ registerTool({
 // --- memory tools (scoped to user via ctx.userId) ---
 registerTool({
   name: 'remember',
-  description: 'Save a fact or preference about the user to long-term memory.',
+  description: 'Save a fact or preference about the user to long-term memory. Call PROACTIVELY as soon as the user shares stable facts about themselves (name, preferences, habits, job, location, tools) - do not wait until asked. Use kind "preference" for likes/dislikes, "fact" for identity/work, "note" otherwise.',
   parameters: {
     type: 'object',
     properties: {

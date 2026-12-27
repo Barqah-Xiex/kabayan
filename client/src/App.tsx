@@ -10,6 +10,8 @@ import {
   type User, type Conversation, type ChatMessage, type Memory, type ModelInfo, type FileEditEvent, type CommandEvent, type CustomProvider,
   type Attachment, type DownloadEvent,
   type McpServerInfo, type CustomToolInfo, type ToolInfo, type SshConfig,
+  type TaskInfo, type TaskInput, type TaskSchedule,
+  type AgentInfo, type AgentInput,
 } from './api'
 
 const INPUT_PLACEHOLDERS = [
@@ -46,6 +48,30 @@ type DeskBridge = {
   onUpdateProgress: (cb: (e: { stage: string; received?: number; total?: number; percent?: number; version?: string }) => void) => () => void
 }
 const deskBridge = (): DeskBridge | null => (window as any).kabayanDesktop || null
+
+// navigator.clipboard only exists in secure contexts (https/localhost).
+// When the desktop app is served over plain http (LAN IP, custom scheme)
+// it is undefined - fall back to execCommand so copy still works.
+async function copyText(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text)
+      return true
+    }
+  } catch { /* fall through to execCommand */ }
+  try {
+    const ta = document.createElement('textarea')
+    ta.value = text
+    ta.style.cssText = 'position:fixed;top:0;left:0;width:1px;height:1px;opacity:0;pointer-events:none'
+    document.body.appendChild(ta)
+    ta.focus()
+    ta.select()
+    ta.setSelectionRange(0, ta.value.length)
+    const ok = document.execCommand('copy')
+    ta.remove()
+    return ok
+  } catch { return false }
+}
 
 function DesktopTitleBar() {
   const [max, setMax] = useState(false)
@@ -289,6 +315,8 @@ function Sidebar(props: {
   onOpenGuide: () => void
   onOpenGuild: () => void
   onOpenProfile: () => void
+  onOpenTasks: () => void
+  onOpenAgents: () => void
   disabledTools: string[]
   onToggleTool: (name: string) => void
   onPurged: () => void
@@ -459,6 +487,12 @@ function Sidebar(props: {
             </button>
             <button className="kx-btn kx-btn-ghost kx-btn-sm !justify-start" onClick={props.onOpenGuild}>
               <MenuIcon><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></MenuIcon>Guild
+            </button>
+            <button className="kx-btn kx-btn-ghost kx-btn-sm !justify-start" onClick={props.onOpenTasks}>
+              <MenuIcon><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></MenuIcon>Tasks
+            </button>
+            <button className="kx-btn kx-btn-ghost kx-btn-sm !justify-start" onClick={props.onOpenAgents}>
+              <MenuIcon><path d="M12 2a3 3 0 0 0-3 3v1a3 3 0 0 0-3 3v1a3 3 0 0 0-2 2.8V14a3 3 0 0 0 3 3v1a3 3 0 0 0 3 3h6a3 3 0 0 0 3-3v-1a3 3 0 0 0 3-3v-1.2A3 3 0 0 0 18 10V9a3 3 0 0 0-3-3V5a3 3 0 0 0-3-3"/><circle cx="9" cy="10" r="1"/><circle cx="15" cy="10" r="1"/></MenuIcon>Agents
             </button>
             <button className="kx-btn kx-btn-ghost kx-btn-sm !justify-start" onClick={props.onOpenProfile}>
               <MenuIcon><path d="m15.5 7.5 3 3L22 7l-3-3"/><path d="m21 2-9.6 9.6"/><circle cx="7.5" cy="15.5" r="5.5"/></MenuIcon>API Key
@@ -847,11 +881,10 @@ function DebugPanel({ open, entries, onClose, onClear }: {
       `[${e.ts}] ${e.kind.toUpperCase()} ${e.text}` +
       (e.data !== undefined ? `\n  ${typeof e.data === 'string' ? e.data : JSON.stringify(e.data)}` : '')
     ).join('\n')
-    try {
-      await navigator.clipboard.writeText(text)
+    if (await copyText(text)) {
       setCopied(true)
       setTimeout(() => setCopied(false), 1500)
-    } catch {}
+    }
   }
   if (!open) return null
   return (
@@ -921,8 +954,7 @@ function TerminalPanel({ open, onClose, command, onCommandSent }: { open: boolea
     const copySelection = () => {
       const sel = term.getSelection()
       if (sel) {
-        navigator.clipboard.writeText(sel).catch(() => {})
-        term.clearSelection()
+        copyText(sel).then(ok => { if (ok) term.clearSelection() }).catch(() => {})
       }
     }
     term.attachCustomKeyEventHandler(ev => {
@@ -1068,7 +1100,7 @@ function TerminalPanel({ open, onClose, command, onCommandSent }: { open: boolea
         <button className="kx-btn kx-btn-ghost kx-btn-sm" title="Copy selection"
           onClick={() => {
             const sel = termRef.current?.getSelection()
-            if (sel) { navigator.clipboard.writeText(sel).catch(() => {}); termRef.current?.clearSelection() }
+            if (sel) { copyText(sel); termRef.current?.clearSelection() }
           }}>copy</button>
         <button className="kx-btn kx-btn-ghost kx-btn-sm" title="Copy entire terminal buffer (works on Android where touch-select is limited)"
           onClick={() => {
@@ -1079,7 +1111,7 @@ function TerminalPanel({ open, onClose, command, onCommandSent }: { open: boolea
               const l = buf.getLine(i)
               if (l) lines.push(l.translateToString(true))
             }
-            navigator.clipboard.writeText(lines.join('\n')).catch(() => {})
+            copyText(lines.join('\n'))
           }}>copy all</button>
         <button className="kx-btn kx-btn-ghost kx-btn-sm" onClick={onClose}>✕</button>
       </div>
@@ -2407,6 +2439,290 @@ function ModelSelect({ models, value, onChange }: {
   )
 }
 
+// ---------- Agents (multi-agent profiles for delegation) ----------
+const AGENT_PRESETS: { name: string; description: string; system_prompt: string }[] = [
+  { name: 'Researcher', description: 'Mencari dan merangkum informasi', system_prompt: 'You are a research specialist. Gather information thoroughly using available tools, verify facts, and return a well-structured concise report with sources.' },
+  { name: 'Coder', description: 'Menulis dan me-review kode', system_prompt: 'You are a senior software engineer. Write clean, correct, idiomatic code. Explain trade-offs briefly. Always verify changes compile or run when possible.' },
+  { name: 'Writer', description: 'Menulis konten dan dokumen', system_prompt: 'You are a professional writer. Produce clear, engaging content in the requested language and style. Keep formatting clean.' },
+]
+
+function AgentsModal({ open, onClose, onOpenConversation }: {
+  open: boolean; onClose: () => void; onOpenConversation: (id: string) => void
+}) {
+  const [agents, setAgents] = useState<AgentInfo[]>([])
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [editing, setEditing] = useState<string | null>(null)
+  const [form, setForm] = useState({ name: '', description: '', system_prompt: '', model: '', tools: '' })
+
+  const load = useCallback(async () => {
+    try { setAgents((await api.listAgents()).agents) } catch {}
+  }, [])
+  useEffect(() => { if (open) { setError(''); setEditing(null); resetForm(); load() } }, [open, load])
+  const resetForm = () => setForm({ name: '', description: '', system_prompt: '', model: '', tools: '' })
+
+  const submit = async () => {
+    setBusy(true); setError('')
+    try {
+      const body: AgentInput = {
+        name: form.name.trim(),
+        description: form.description.trim(),
+        system_prompt: form.system_prompt.trim(),
+        model: form.model.trim() || null,
+        tools: form.tools.trim() ? form.tools.split(',').map(t => t.trim()).filter(Boolean) : null,
+      }
+      if (editing) await api.updateAgent(editing, body)
+      else await api.createAgent(body)
+      resetForm(); setEditing(null); await load()
+    } catch (e: any) { setError(e.message) }
+    finally { setBusy(false) }
+  }
+
+  const startEdit = (a: AgentInfo) => {
+    setEditing(a.id)
+    setForm({
+      name: a.name, description: a.description || '', system_prompt: a.system_prompt || '',
+      model: a.model || '', tools: a.tools ? a.tools.join(', ') : '',
+    })
+  }
+
+  if (!open) return null
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onClick={onClose}>
+      <div className="w-full max-w-2xl rounded-2xl border border-base-300 bg-base-100 shadow-2xl flex flex-col max-h-[85vh]" onClick={e => e.stopPropagation()}>
+        <div className="flex items-center px-5 py-3 border-b border-base-300 shrink-0">
+          <h2 className="font-bold text-secondary">Agent Profiles</h2>
+          <div className="flex-1" />
+          <button className="kx-btn kx-btn-ghost kx-btn-sm" onClick={onClose}>✕</button>
+        </div>
+        <div className="flex-1 overflow-y-auto p-4 space-y-3">
+          <p className="text-[11px] opacity-60 leading-snug">
+            Agent profiles dipakai agent utama untuk delegasi subtask (tools <code>delegate_task</code> / <code>delegate_tasks</code> untuk paralel).
+            Masing-masing punya persona, opsional model dan whitelist tools. Hasil run tersimpan di conversation <code>[Agent] nama</code>.
+          </p>
+          {agents.map(a => (
+            <div key={a.id} className="rounded-xl border border-base-300 bg-base-200/40 p-3">
+              <div className="flex items-center gap-2">
+                <span className="font-semibold text-sm truncate flex-1">{a.name}</span>
+                {a.model && <span className="text-[10px] px-2 py-0.5 rounded-full bg-base-300 opacity-70">{a.model}</span>}
+              </div>
+              {a.description && <p className="text-[11px] opacity-60 mt-0.5">{a.description}</p>}
+              {a.system_prompt && <p className="text-[11px] opacity-50 mt-1 line-clamp-2" title={a.system_prompt}>{a.system_prompt}</p>}
+              <div className="text-[11px] opacity-60 mt-1">
+                {a.tools ? `tools: ${a.tools.slice(0, 5).join(', ')}${a.tools.length > 5 ? ` +${a.tools.length - 5}` : ''}` : 'tools: semua'}
+              </div>
+              <div className="flex gap-1.5 mt-2">
+                <button className="kx-btn kx-btn-ghost kx-btn-xs" disabled={!a.conversation_id}
+                  onClick={() => { if (a.conversation_id) { onOpenConversation(a.conversation_id); onClose() } }}>
+                  Open chat
+                </button>
+                <button className="kx-btn kx-btn-ghost kx-btn-xs" onClick={() => startEdit(a)}>Edit</button>
+                <div className="flex-1" />
+                <button className="kx-btn kx-btn-ghost kx-btn-xs text-error" onClick={async () => { await api.deleteAgent(a.id); load() }}>✕</button>
+              </div>
+            </div>
+          ))}
+          {agents.length === 0 && <p className="text-sm opacity-50 text-center py-4">Belum ada agent - buat dari preset di bawah atau form.</p>}
+        </div>
+        <div className="border-t border-base-300 p-4 shrink-0">
+          <p className="text-xs font-semibold opacity-60 mb-2">{editing ? 'Edit agent' : 'New agent'}</p>
+          {!editing && agents.length === 0 && (
+            <div className="flex gap-1.5 mb-2">
+              {AGENT_PRESETS.map(p => (
+                <button key={p.name} className="kx-btn kx-btn-ghost kx-btn-xs"
+                  onClick={() => setForm({ name: p.name, description: p.description, system_prompt: p.system_prompt, model: '', tools: '' })}>
+                  + {p.name}
+                </button>
+              ))}
+            </div>
+          )}
+          <div className="space-y-2">
+            <input className="kx-field text-sm" placeholder="Nama agent (mis. Researcher)" value={form.name}
+              onChange={e => setForm(f => ({ ...f, name: e.target.value }))} />
+            <input className="kx-field text-sm" placeholder="Deskripsi singkat (opsional)" value={form.description}
+              onChange={e => setForm(f => ({ ...f, description: e.target.value }))} />
+            <textarea className="kx-field text-sm resize-none" rows={3} placeholder="System prompt / persona agent…"
+              value={form.system_prompt} onChange={e => setForm(f => ({ ...f, system_prompt: e.target.value }))} />
+            <div className="grid grid-cols-2 gap-1.5">
+              <input className="kx-field text-sm" placeholder="Model (opsional, kosong = default)" value={form.model}
+                onChange={e => setForm(f => ({ ...f, model: e.target.value }))} />
+              <input className="kx-field text-sm" placeholder="Whitelist tools, koma (kosong = semua)" value={form.tools}
+                onChange={e => setForm(f => ({ ...f, tools: e.target.value }))} />
+            </div>
+            {error && <p className="text-xs text-error">{error}</p>}
+            <div className="flex gap-1.5">
+              <button className="kx-btn kx-btn-primary kx-btn-sm" disabled={busy || !form.name.trim()} onClick={submit}>
+                {editing ? 'Save' : 'Create agent'}
+              </button>
+              {editing && <button className="kx-btn kx-btn-ghost kx-btn-sm" onClick={() => { setEditing(null); resetForm() }}>Cancel</button>}
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+// ---------- Tasks (scheduled background agent runs) ----------
+function TasksModal({ open, onClose, onOpenConversation }: {
+  open: boolean; onClose: () => void; onOpenConversation: (id: string) => void
+}) {
+  const [tasks, setTasks] = useState<TaskInfo[]>([])
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [editing, setEditing] = useState<string | null>(null)
+  const [form, setForm] = useState({ name: '', prompt: '', kind: 'interval', everyMin: '30', cron: '', at: '', retryMax: '2', backoffMin: '5' })
+
+  const load = useCallback(async () => {
+    try { setTasks((await api.listTasks()).tasks) } catch {}
+  }, [])
+  useEffect(() => { if (open) { setError(''); setEditing(null); resetForm(); load() } }, [open, load])
+
+  const resetForm = () => setForm({ name: '', prompt: '', kind: 'interval', everyMin: '30', cron: '', at: '', retryMax: '2', backoffMin: '5' })
+
+  const scheduleFromForm = (): TaskSchedule | null => {
+    if (form.kind === 'interval') {
+      const m = Number(form.everyMin)
+      if (!m || m < 1) { setError('Interval minimal 1 menit'); return null }
+      return { kind: 'interval', everyMs: m * 60000 }
+    }
+    if (form.kind === 'cron') {
+      if (!form.cron.trim()) { setError('Isi ekspresi cron (mis. "0 9 * * *")'); return null }
+      return { kind: 'cron', expr: form.cron.trim() }
+    }
+    if (form.kind === 'once') {
+      const t = Date.parse(form.at)
+      if (!Number.isFinite(t)) { setError('Pilih tanggal/jam'); return null }
+      return { kind: 'once', at: new Date(t).toISOString() }
+    }
+    return null
+  }
+
+  const submit = async () => {
+    const schedule = scheduleFromForm()
+    if (!schedule) return
+    setBusy(true); setError('')
+    try {
+      const body: TaskInput = {
+        name: form.name.trim(), prompt: form.prompt.trim(), schedule,
+        retry: { max: Number(form.retryMax) || 0, backoff_ms: (Number(form.backoffMin) || 5) * 60000 },
+      }
+      if (editing) await api.updateTask(editing, body)
+      else await api.createTask(body)
+      resetForm(); setEditing(null); await load()
+    } catch (e: any) { setError(e.message) }
+    finally { setBusy(false) }
+  }
+
+  const startEdit = (t: TaskInfo) => {
+    setEditing(t.id)
+    const s = t.schedule
+    setForm({
+      name: t.name, prompt: t.prompt,
+      kind: s.kind === 'interval' ? 'interval' : s.kind === 'cron' ? 'cron' : 'once',
+      everyMin: s.everyMs ? String(Math.round(s.everyMs / 60000)) : '30',
+      cron: s.expr || '',
+      at: s.at ? s.at.slice(0, 16) : '',
+      retryMax: String(t.retry?.max ?? 2),
+      backoffMin: String(Math.round((t.retry?.backoff_ms ?? 300000) / 60000)),
+    })
+  }
+
+  const fmtTime = (iso: string | null) => iso ? new Date(iso).toLocaleString('id-ID', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '-'
+
+  if (!open) return null
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onClick={onClose}>
+      <div className="w-full max-w-2xl rounded-2xl border border-base-300 bg-base-100 shadow-2xl flex flex-col max-h-[85vh]" onClick={e => e.stopPropagation()}>
+        <div className="flex items-center px-5 py-3 border-b border-base-300 shrink-0">
+          <h2 className="font-bold text-secondary">Background Tasks</h2>
+          <div className="flex-1" />
+          <button className="kx-btn kx-btn-ghost kx-btn-sm" onClick={onClose}>✕</button>
+        </div>
+        <div className="flex-1 overflow-y-auto p-4 space-y-3">
+          {tasks.map(t => (
+            <div key={t.id} className="rounded-xl border border-base-300 bg-base-200/40 p-3">
+              <div className="flex items-center gap-2">
+                <span className="font-semibold text-sm truncate flex-1">{t.name}</span>
+                <span className={`text-[10px] px-2 py-0.5 rounded-full ${t.status === 'running' ? 'bg-warning/20 text-warning' : t.enabled ? 'bg-success/15 text-success' : 'bg-base-300 opacity-60'}`}>
+                  {t.status === 'running' ? 'running' : t.enabled ? 'active' : 'off'}
+                </span>
+                {t.last_status === 'error' && <span className="text-[10px] px-2 py-0.5 rounded-full bg-error/15 text-error">failed</span>}
+              </div>
+              <p className="text-[11px] opacity-60 mt-1 line-clamp-2">{t.prompt}</p>
+              <div className="text-[11px] opacity-70 mt-1.5 flex flex-wrap gap-x-3 gap-y-0.5">
+                <span>{t.schedule_desc}</span>
+                <span>next: {fmtTime(t.next_run_at)}</span>
+                <span>runs: {t.run_count}{t.fail_count ? ` · fails: ${t.fail_count}` : ''}</span>
+                {t.retry_attempt > 0 && <span className="text-warning">retry {t.retry_attempt}</span>}
+              </div>
+              {t.last_error && <p className="text-[11px] text-error mt-1 truncate" title={t.last_error}>⚠ {t.last_error}</p>}
+              {t.last_result && t.last_status === 'ok' && <p className="text-[11px] opacity-60 mt-1 line-clamp-2" title={t.last_result}>↳ {t.last_result}</p>}
+              <div className="flex gap-1.5 mt-2">
+                <button className="kx-btn kx-btn-dark kx-btn-xs" disabled={busy || t.status === 'running'}
+                  onClick={async () => { setBusy(true); try { await api.runTaskNow(t.id); setTimeout(load, 800) } catch (e: any) { setError(e.message) } finally { setBusy(false) } }}>
+                  ▶ Run now
+                </button>
+                <button className="kx-btn kx-btn-ghost kx-btn-xs" disabled={!t.conversation_id}
+                  onClick={() => { if (t.conversation_id) { onOpenConversation(t.conversation_id); onClose() } }}>
+                  Open chat
+                </button>
+                <button className="kx-btn kx-btn-ghost kx-btn-xs" onClick={() => startEdit(t)}>Edit</button>
+                <button className="kx-btn kx-btn-ghost kx-btn-xs" onClick={async () => { await api.updateTask(t.id, { enabled: !t.enabled }); load() }}>
+                  {t.enabled ? 'Disable' : 'Enable'}
+                </button>
+                <div className="flex-1" />
+                <button className="kx-btn kx-btn-ghost kx-btn-xs text-error" onClick={async () => { await api.deleteTask(t.id); load() }}>✕</button>
+              </div>
+            </div>
+          ))}
+          {tasks.length === 0 && <p className="text-sm opacity-50 text-center py-6">No tasks yet - create one below.</p>}
+        </div>
+        <div className="border-t border-base-300 p-4 shrink-0">
+          <p className="text-xs font-semibold opacity-60 mb-2">{editing ? 'Edit task' : 'New task'}</p>
+          <div className="space-y-2">
+            <input className="kx-field text-sm" placeholder="Name (mis. Cek error log tiap jam)" value={form.name}
+              onChange={e => setForm(f => ({ ...f, name: e.target.value }))} />
+            <textarea className="kx-field text-sm resize-none" rows={3} placeholder="Prompt yang dijalankan agent saat jadwal tiba…"
+              value={form.prompt} onChange={e => setForm(f => ({ ...f, prompt: e.target.value }))} />
+            <div className="grid grid-cols-3 gap-1.5">
+              <select className="kx-field text-sm" value={form.kind} onChange={e => setForm(f => ({ ...f, kind: e.target.value }))}>
+                <option value="interval">Interval</option>
+                <option value="cron">Cron</option>
+                <option value="once">Sekali</option>
+              </select>
+              {form.kind === 'interval' && (
+                <input className="kx-field text-sm" type="number" min="1" placeholder="menit" value={form.everyMin}
+                  onChange={e => setForm(f => ({ ...f, everyMin: e.target.value }))} />
+              )}
+              {form.kind === 'cron' && (
+                <input className="kx-field text-sm font-mono" placeholder="0 9 * * *" value={form.cron}
+                  onChange={e => setForm(f => ({ ...f, cron: e.target.value }))} />
+              )}
+              {form.kind === 'once' && (
+                <input className="kx-field text-sm" type="datetime-local" value={form.at}
+                  onChange={e => setForm(f => ({ ...f, at: e.target.value }))} />
+              )}
+              <input className="kx-field text-sm" type="number" min="0" max="10" title="Retry maks" placeholder="retry" value={form.retryMax}
+                onChange={e => setForm(f => ({ ...f, retryMax: e.target.value }))} />
+            </div>
+            {form.kind === 'cron' && (
+              <p className="text-[10px] opacity-50">Format: menit jam tgl-bulan bln hari (mis. <code>*/15 9-17 * * 1-5</code> = tiap 15 mnt jam kerja weekday)</p>
+            )}
+            {error && <p className="text-xs text-error">{error}</p>}
+            <div className="flex gap-1.5">
+              <button className="kx-btn kx-btn-primary kx-btn-sm" disabled={busy || !form.name.trim() || !form.prompt.trim()} onClick={submit}>
+                {editing ? 'Save' : 'Create task'}
+              </button>
+              {editing && <button className="kx-btn kx-btn-ghost kx-btn-sm" onClick={() => { setEditing(null); resetForm() }}>Cancel</button>}
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 export default function App() {
   const [user, setUser] = useState<User | null>(null)
   const [authChecked, setAuthChecked] = useState(false)
@@ -2454,6 +2770,8 @@ export default function App() {
   const [guideOpen, setGuideOpen] = useState(false)
   const [guildOpen, setGuildOpen] = useState(false)
   const [profileOpen, setProfileOpen] = useState(false)
+  const [tasksOpen, setTasksOpen] = useState(false)
+  const [agentsOpen, setAgentsOpen] = useState(false)
   const [disabledTools, setDisabledTools] = useState<string[]>([])
   const [projectInfo, setProjectInfo] = useState<{ path: string | null; cwd: string; ssh?: SshConfig | null }>({ path: null, cwd: '' })
   const [debugLog, setDebugLog] = useState<DebugEntry[]>([])
@@ -2786,6 +3104,8 @@ export default function App() {
         onOpenGuide={() => { setGuideOpen(true); if (window.innerWidth < 1024) setSidebarOpen(false) }}
         onOpenGuild={() => { setGuildOpen(true); if (window.innerWidth < 1024) setSidebarOpen(false) }}
         onOpenProfile={() => { setProfileOpen(true); if (window.innerWidth < 1024) setSidebarOpen(false) }}
+        onOpenTasks={() => { setTasksOpen(true); if (window.innerWidth < 1024) setSidebarOpen(false) }}
+        onOpenAgents={() => { setAgentsOpen(true); if (window.innerWidth < 1024) setSidebarOpen(false) }}
         disabledTools={disabledTools}
         onToggleTool={async name => {
           const next = disabledTools.includes(name)
@@ -3006,6 +3326,14 @@ export default function App() {
       <GuideModal open={guideOpen} onClose={() => setGuideOpen(false)} />
       <GuildModal open={guildOpen} onClose={() => setGuildOpen(false)} />
       <ProfileModal open={profileOpen} onClose={() => setProfileOpen(false)} />
+      <TasksModal open={tasksOpen} onClose={() => setTasksOpen(false)} onOpenConversation={async id => {
+        await refreshConversations()
+        loadConversation(id)
+      }} />
+      <AgentsModal open={agentsOpen} onClose={() => setAgentsOpen(false)} onOpenConversation={async id => {
+        await refreshConversations()
+        loadConversation(id)
+      }} />
     </div>
     </DeskShell>
   )

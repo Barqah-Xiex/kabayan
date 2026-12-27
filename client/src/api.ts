@@ -94,7 +94,48 @@ export const api = {
   terminalCreate: () => req<{ id: string; cwd: string; pty?: boolean }>('/api/terminal', { method: 'POST', body: '{}' }),
   terminalInput: (id: string, data: string) => req(`/api/terminal/${id}/input`, { method: 'POST', body: JSON.stringify({ data }) }),
   terminalKill: (id: string) => req(`/api/terminal/${id}`, { method: 'DELETE' }),
+  listTasks: () => req<{ tasks: TaskInfo[] }>('/api/tasks'),
+  createTask: (b: TaskInput) => req<{ task: TaskInfo }>('/api/tasks', { method: 'POST', body: JSON.stringify(b) }),
+  updateTask: (id: string, b: Partial<TaskInput> & { enabled?: boolean; reset?: boolean }) =>
+    req<{ task: TaskInfo }>(`/api/tasks/${id}`, { method: 'PATCH', body: JSON.stringify(b) }),
+  deleteTask: (id: string) => req(`/api/tasks/${id}`, { method: 'DELETE' }),
+  runTaskNow: (id: string) => req<{ started: boolean; task: TaskInfo }>(`/api/tasks/${id}/run`, { method: 'POST', body: '{}' }),
+  listAgents: () => req<{ agents: AgentInfo[] }>('/api/agents'),
+  createAgent: (b: AgentInput) => req<{ agent: AgentInfo }>('/api/agents', { method: 'POST', body: JSON.stringify({ agent: b }) }),
+  updateAgent: (id: string, b: AgentInput) => req<{ agent: AgentInfo }>(`/api/agents/${id}`, { method: 'PUT', body: JSON.stringify({ agent: b }) }),
+  deleteAgent: (id: string) => req(`/api/agents/${id}`, { method: 'DELETE' }),
 };
+
+export interface AgentInfo {
+  id: string; name: string; description: string;
+  system_prompt: string; model: string | null;
+  tools: string[] | null; conversation_id: string | null; created_at: string;
+}
+export interface AgentInput {
+  name: string; description?: string; system_prompt?: string;
+  model?: string | null; tools?: string[] | null;
+}
+
+export interface TaskSchedule { kind: 'interval' | 'cron' | 'once'; everyMs?: number; expr?: string; at?: string }
+export interface TaskInfo {
+  id: string; name: string; prompt: string;
+  schedule: TaskSchedule; schedule_desc?: string;
+  enabled: boolean; status: string;
+  model: string | null;
+  retry: { max: number; backoff_ms: number };
+  conversation_id: string | null;
+  next_run_at: string | null; last_run_at: string | null;
+  last_status: string | null; last_error: string | null; last_result: string | null;
+  run_count: number; fail_count: number; retry_attempt: number;
+  created_at: string; updated_at?: string;
+}
+export interface TaskInput {
+  name: string; prompt: string;
+  schedule: TaskSchedule;
+  model?: string | null;
+  enabled?: boolean;
+  retry?: { max?: number; backoff_ms?: number };
+}
 
 export interface FileDiffLine { t: ' ' | '-' | '+'; text: string; oldNo?: number; newNo?: number }
 export interface FileDiffHunk { oldStart: number; newStart: number; lines: FileDiffLine[] }
