@@ -46,6 +46,8 @@ type DeskBridge = {
   installUpdate: () => Promise<boolean>
   updateState: () => Promise<{ version: string } | null>
   onUpdateProgress: (cb: (e: { stage: string; received?: number; total?: number; percent?: number; version?: string }) => void) => () => void
+  clipboardWrite?: (text: string) => Promise<boolean>
+  clipboardRead?: () => Promise<string>
 }
 const deskBridge = (): DeskBridge | null => (window as any).kabayanDesktop || null
 
@@ -53,6 +55,12 @@ const deskBridge = (): DeskBridge | null => (window as any).kabayanDesktop || nu
 // When the desktop app is served over plain http (LAN IP, custom scheme)
 // it is undefined - fall back to execCommand so copy still works.
 async function copyText(text: string): Promise<boolean> {
+  // Electron desktop: native clipboard via IPC - most reliable, no
+  // secure-context/focus quirks of navigator.clipboard on Windows.
+  try {
+    const d = deskBridge()
+    if (d?.clipboardWrite && await d.clipboardWrite(text)) return true
+  } catch { /* fall through */ }
   try {
     if (navigator.clipboard?.writeText) {
       await navigator.clipboard.writeText(text)

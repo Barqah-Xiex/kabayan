@@ -19,4 +19,6 @@ contextBridge.exposeInMainWorld('kabayanDesktop', {
     ipcRenderer.on('kabayan:update-progress', handler);
     return () => ipcRenderer.removeListener('kabayan:update-progress', handler);
   },
+  clipboardWrite: (text) => ipcRenderer.invoke('kabayan:clipboard-write', text),
+  clipboardRead: () => ipcRenderer.invoke('kabayan:clipboard-read'),
 });

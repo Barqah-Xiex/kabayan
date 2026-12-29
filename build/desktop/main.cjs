@@ -345,6 +345,11 @@ if (!gotLock) {
       const s = pendingUpdate();
       return s ? { version: s.version } : null;
     });
+    ipcMain.handle('kabayan:clipboard-write', (_e, text) => {
+      clipboard.writeText(String(text ?? ''));
+      return true;
+    });
+    ipcMain.handle('kabayan:clipboard-read', () => clipboard.readText());
 
     seedEnv();
     startServer();
